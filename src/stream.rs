@@ -76,6 +76,22 @@ pub enum Status {
 /// The returned event borrows the source, so a source cannot be an
 /// `Iterator`; collect owned events with `OwnedEvent` when needed.
 pub trait EventSource {
+    /// Reads the next event, reports that more input is needed, or reports the end.
+    ///
+    /// ```
+    /// use exi::{Coding, EventSource, Options, Reader, ReaderConfig, Step};
+    /// # use exi::grammar::GrammarSet;
+    /// # use exi::strings::{GlobalConfig, GlobalStrings};
+    /// let pool = GlobalStrings::new(GlobalConfig::new())?;
+    /// let set = GrammarSet::schemaless();
+    /// let grammars = set.attach(&pool)?;
+    /// let options = Options::builder().coding(Coding::ByteAligned).build()?;
+    /// let mut reader: Reader = Reader::new(ReaderConfig::new(&grammars).options(options))?;
+    /// assert!(matches!(EventSource::next(&mut reader)?, Step::NeedInput));
+    /// reader.feed(b"\x80\x01\x02a\x00"); // Bare byte-aligned stream for <a/>.
+    /// assert!(matches!(EventSource::next(&mut reader)?, Step::Event(exi::Event::StartDocument, _)));
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     fn next(&mut self) -> Result<Step<'_>>;
 }
 
@@ -103,26 +119,71 @@ pub trait EventSource {
 /// checks it against the open element and returns `ErrorKind::State`
 /// when they differ.
 pub trait EventSink {
+    /// Consumes one event.
+    ///
+    /// ```
+    /// use exi::{EventSink, OwnedEvent, Event};
+    /// let mut events = Vec::<OwnedEvent>::new();
+    /// events.event(&Event::StartDocument)?;
+    /// assert_eq!(events, [OwnedEvent::StartDocument]);
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     fn event(&mut self, ev: &Event<'_>) -> Result<()>;
 
+    /// Sends the start of a document.
+    ///
+    /// ```
+    /// use exi::{EventSink, OwnedEvent};
+    /// let mut events = Vec::<OwnedEvent>::new();
+    /// events.start_document()?;
+    /// assert_eq!(events, [OwnedEvent::StartDocument]);
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     fn start_document(&mut self) -> Result<()>
     where
         Self: Sized,
     {
         self.event(&Event::StartDocument)
     }
+    /// Sends the end of a document.
+    ///
+    /// ```
+    /// use exi::{EventSink, OwnedEvent};
+    /// let mut events = Vec::<OwnedEvent>::new();
+    /// events.end_document()?;
+    /// assert_eq!(events, [OwnedEvent::EndDocument]);
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     fn end_document(&mut self) -> Result<()>
     where
         Self: Sized,
     {
         self.event(&Event::EndDocument)
     }
+    /// Sends the start of a named element.
+    ///
+    /// ```
+    /// use exi::{EventSink, OwnedEvent, OwnedName};
+    /// let mut events = Vec::<OwnedEvent>::new();
+    /// events.start_element("note")?;
+    /// assert_eq!(events, [OwnedEvent::StartElement(OwnedName::new("", "note"))]);
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     fn start_element(&mut self, name: impl AsName) -> Result<()>
     where
         Self: Sized,
     {
         self.event(&Event::StartElement(name.as_name()))
     }
+    /// Sends a named attribute and its value.
+    ///
+    /// ```
+    /// use exi::{EventSink, OwnedEvent, OwnedName, OwnedValue};
+    /// let mut events = Vec::<OwnedEvent>::new();
+    /// events.attribute("count", 2_i64)?;
+    /// assert_eq!(events, [OwnedEvent::Attribute(OwnedName::new("", "count"), OwnedValue::Int(2))]);
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     fn attribute(&mut self, name: impl AsName, v: impl IntoValue) -> Result<()>
     where
         Self: Sized,
@@ -133,6 +194,16 @@ pub trait EventSink {
     /// the element just started, send `Event::Namespace` with
     /// `local_element_ns` true, so that the element keeps its prefix
     /// (`crate::coding` names rules).
+    ///
+    /// ```
+    /// use exi::{EventSink, OwnedEvent};
+    /// let mut events = Vec::<OwnedEvent>::new();
+    /// events.namespace("n", "urn:example")?;
+    /// assert_eq!(events, [OwnedEvent::Namespace {
+    ///     prefix: "n".into(), uri: "urn:example".into(), local_element_ns: false,
+    /// }]);
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     fn namespace(&mut self, prefix: &str, uri: &str) -> Result<()>
     where
         Self: Sized,
@@ -143,18 +214,47 @@ pub trait EventSink {
             local_element_ns: false,
         }))
     }
+    /// Sends character content.
+    ///
+    /// ```
+    /// use exi::{EventSink, OwnedEvent, OwnedValue};
+    /// let mut events = Vec::<OwnedEvent>::new();
+    /// events.text("hello")?;
+    /// assert_eq!(events, [OwnedEvent::Characters(OwnedValue::Str("hello".into()))]);
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     fn text(&mut self, v: impl IntoValue) -> Result<()>
     where
         Self: Sized,
     {
         self.event(&Event::Characters(v.to_value()))
     }
+    /// Sends an XML comment.
+    ///
+    /// ```
+    /// use exi::{EventSink, OwnedEvent};
+    /// let mut events = Vec::<OwnedEvent>::new();
+    /// events.comment("note")?;
+    /// assert_eq!(events, [OwnedEvent::Comment("note".into())]);
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     fn comment(&mut self, text: &str) -> Result<()>
     where
         Self: Sized,
     {
         self.event(&Event::Comment(text))
     }
+    /// Sends a processing instruction with its target and data.
+    ///
+    /// ```
+    /// use exi::{EventSink, OwnedEvent};
+    /// let mut events = Vec::<OwnedEvent>::new();
+    /// events.processing_instruction("render", "draft")?;
+    /// assert_eq!(events, [OwnedEvent::ProcessingInstruction {
+    ///     target: "render".into(), data: "draft".into(),
+    /// }]);
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     fn processing_instruction(
         &mut self,
         target: &str,
@@ -165,6 +265,15 @@ pub trait EventSink {
     {
         self.event(&Event::ProcessingInstruction { target, data })
     }
+    /// Sends the end of the open element.
+    ///
+    /// ```
+    /// use exi::{EventSink, OwnedEvent, OwnedName};
+    /// let mut events = Vec::<OwnedEvent>::new();
+    /// events.end_element()?;
+    /// assert_eq!(events, [OwnedEvent::EndElement(OwnedName::new("", ""))]);
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     fn end_element(&mut self) -> Result<()>
     where
         Self: Sized,

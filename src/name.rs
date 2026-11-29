@@ -87,17 +87,40 @@ pub struct Name<'a> {
 }
 
 impl<'a> Name<'a> {
+    /// Creates a name from a namespace URI and a local name.
+    ///
+    /// ```
+    /// use exi::Name;
+    /// assert!(Name::new("urn:example", "note").is("urn:example", "note"));
+    /// ```
     pub const fn new(uri: &'a str, local: &'a str) -> Self {
         Name { uri, local, prefix: None, id: None, global: None, pool: 0 }
     }
     /// A name in no namespace.
+    ///
+    /// ```
+    /// use exi::Name;
+    /// assert_eq!(Name::local("note").uri(), "");
+    /// ```
     pub const fn local(local: &'a str) -> Self {
         Name { uri: "", local, prefix: None, id: None, global: None, pool: 0 }
     }
+    /// Attaches a prefix to the name.
+    ///
+    /// ```
+    /// use exi::Name;
+    /// assert_eq!(Name::new("urn:example", "note").with_prefix("n").prefix(), Some("n"));
+    /// ```
     pub const fn with_prefix(self, prefix: &'a str) -> Self {
         Name { prefix: Some(prefix), ..self }
     }
     /// Used by readers to attach the ids they know.
+    ///
+    /// ```
+    /// use exi::name::{Name, NameId};
+    /// let id = NameId { uri: 1, local: 2 };
+    /// assert_eq!(Name::local("note").with_ids(Some(id), None).id(), Some(id));
+    /// ```
     pub const fn with_ids(
         self,
         id: Option<NameId>,
@@ -125,24 +148,66 @@ impl<'a> Name<'a> {
             None
         }
     }
+    /// Returns the namespace URI, or the empty string for no namespace.
+    ///
+    /// ```
+    /// use exi::Name;
+    /// assert_eq!(Name::new("urn:example", "note").uri(), "urn:example");
+    /// ```
     pub const fn uri(&self) -> &'a str {
         self.uri
     }
+    /// Returns the local part of the name.
+    ///
+    /// ```
+    /// use exi::Name;
+    /// assert_eq!(Name::new("urn:example", "note").local_name(), "note");
+    /// ```
     pub const fn local_name(&self) -> &'a str {
         self.local
     }
+    /// Returns the prefix when one is attached.
+    ///
+    /// ```
+    /// use exi::Name;
+    /// assert_eq!(Name::local("note").prefix(), None);
+    /// ```
     pub const fn prefix(&self) -> Option<&'a str> {
         self.prefix
     }
+    /// Returns the session name ID when one is attached.
+    ///
+    /// ```
+    /// use exi::Name;
+    /// assert_eq!(Name::local("note").id(), None);
+    /// ```
     pub const fn id(&self) -> Option<NameId> {
         self.id
     }
+    /// Returns the global name ID when one is attached.
+    ///
+    /// ```
+    /// use exi::Name;
+    /// assert_eq!(Name::local("note").global(), None);
+    /// ```
     pub const fn global(&self) -> Option<GlobalName> {
         self.global
     }
+    /// Tests whether the URI and local name match.
+    ///
+    /// ```
+    /// use exi::Name;
+    /// assert!(Name::new("urn:example", "note").is("urn:example", "note"));
+    /// ```
     pub fn is(&self, uri: &str, local: &str) -> bool {
         self.uri == uri && self.local == local
     }
+    /// Copies the name text and prefix into an owned name.
+    ///
+    /// ```
+    /// use exi::Name;
+    /// assert_eq!(Name::local("note").to_owned().as_name(), Name::local("note"));
+    /// ```
     pub fn to_owned(&self) -> OwnedName {
         OwnedName {
             uri: self.uri.into(),
@@ -184,12 +249,33 @@ pub struct OwnedName {
 }
 
 impl OwnedName {
+    /// Copies the URI and local name into an owned name.
+    ///
+    /// ```
+    /// use exi::{Name, OwnedName};
+    /// assert_eq!(OwnedName::new("", "note").as_name(), Name::local("note"));
+    /// ```
     pub fn new(uri: &str, local: &str) -> Self {
         OwnedName { uri: uri.into(), local: local.into(), prefix: None }
     }
+    /// Copies and attaches a prefix.
+    ///
+    /// ```
+    /// use exi::{Name, OwnedName};
+    /// assert_eq!(OwnedName::new("urn:example", "note").with_prefix("n").as_name().prefix(), Some("n"));
+    /// ```
     pub fn with_prefix(self, prefix: &str) -> Self {
         OwnedName { prefix: Some(prefix.into()), ..self }
     }
+    /// Parses a name in `{uri}local` notation.
+    ///
+    /// ```
+    /// use exi::{Name, OwnedName};
+    /// let name = OwnedName::parse_clark("{urn:example}note")?;
+    /// assert_eq!(name.as_name(), Name::new("urn:example", "note"));
+    /// # Ok::<(), exi::Error>(())
+    /// ```
+    ///
     /// # Errors
     ///
     /// `ErrorKind::Arg` when the local name is empty, a `{` is not
@@ -209,6 +295,12 @@ impl OwnedName {
         }
         Ok(OwnedName::new(uri, local))
     }
+    /// Borrows the name text and prefix.
+    ///
+    /// ```
+    /// use exi::{Name, OwnedName};
+    /// assert_eq!(OwnedName::new("urn:example", "note").as_name(), Name::new("urn:example", "note"));
+    /// ```
     pub fn as_name(&self) -> Name<'_> {
         let n = Name::new(&self.uri, &self.local);
         match &self.prefix {
@@ -234,6 +326,12 @@ mod sealed {
 /// assert_eq!((&owned).as_name(), Name::new("urn:x", "note"));
 /// ```
 pub trait AsName: sealed::Sealed {
+    /// Returns the name represented by this value.
+    ///
+    /// ```
+    /// use exi::{AsName, Name};
+    /// assert_eq!(("urn:example", "note").as_name(), Name::new("urn:example", "note"));
+    /// ```
     fn as_name(&self) -> Name<'_>;
 }
 

@@ -178,6 +178,14 @@ pub struct StrId<K: Kind>(u32, PhantomData<K>);
 
 impl<K: Kind> StrId<K> {
     /// The id as an integer.
+    ///
+    /// ```
+    /// # use exi::strings::{GlobalConfig, GlobalStrings};
+    /// let pool = GlobalStrings::new(GlobalConfig::new())?;
+    /// let entry = pool.values().intern("hello")?;
+    /// assert_eq!(entry.id().index(), 0);
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub const fn index(self) -> u32 {
         self.0
     }
@@ -224,6 +232,11 @@ pub struct GlobalConfig {
 
 impl GlobalConfig {
     /// Defaults for hosts and servers.
+    ///
+    /// ```
+    /// use exi::strings::GlobalConfig;
+    /// assert_eq!(GlobalConfig::new().get_chunk_bytes(), 16_384);
+    /// ```
     pub const fn new() -> Self {
         GlobalConfig {
             hash_bits: 16,
@@ -233,6 +246,11 @@ impl GlobalConfig {
         }
     }
     /// Small bounds for microcontrollers.
+    ///
+    /// ```
+    /// use exi::strings::GlobalConfig;
+    /// assert_eq!(GlobalConfig::device().get_chunk_bytes(), 1_024);
+    /// ```
     pub const fn device() -> Self {
         GlobalConfig {
             hash_bits: 16,
@@ -245,32 +263,84 @@ impl GlobalConfig {
     /// strings in one table, 16-bit keys give collision lists of more
     /// than one id on average; 32-bit keys keep them short for millions
     /// of strings, at the cost of a larger index.
+    ///
+    /// ```
+    /// use exi::strings::GlobalConfig;
+    /// let config = GlobalConfig::new().hash_bits(32);
+    /// assert_eq!(config.get_hash_bits(), 32);
+    /// ```
     pub const fn hash_bits(self, bits: u8) -> Self {
         GlobalConfig { hash_bits: bits, ..self }
     }
     /// Size of each arena chunk in bytes: a power of two from 64 to
     /// 2^30.
+    ///
+    /// ```
+    /// use exi::strings::GlobalConfig;
+    /// let config = GlobalConfig::new().chunk_bytes(1024);
+    /// assert_eq!(config.get_chunk_bytes(), 1024);
+    /// ```
     pub const fn chunk_bytes(self, n: u32) -> Self {
         GlobalConfig { chunk_bytes: n, ..self }
     }
     /// Most live bytes in one table, counting `len + 1` per string (the
     /// NUL included).
+    ///
+    /// ```
+    /// use exi::strings::GlobalConfig;
+    /// let config = GlobalConfig::new().max_bytes(4096);
+    /// assert_eq!(config.get_max_bytes(), 4096);
+    /// ```
     pub const fn max_bytes(self, n: u64) -> Self {
         GlobalConfig { max_bytes: n, ..self }
     }
     /// Most live strings in one table.
+    ///
+    /// ```
+    /// use exi::strings::GlobalConfig;
+    /// let config = GlobalConfig::new().max_strings(256);
+    /// assert_eq!(config.get_max_strings(), 256);
+    /// ```
     pub const fn max_strings(self, n: u32) -> Self {
         GlobalConfig { max_strings: n, ..self }
     }
+    /// Returns the configured hash key width in bits.
+    ///
+    /// ```
+    /// use exi::strings::GlobalConfig;
+    /// let config = GlobalConfig::new().hash_bits(32);
+    /// assert_eq!(config.get_hash_bits(), 32);
+    /// ```
     pub const fn get_hash_bits(&self) -> u8 {
         self.hash_bits
     }
+    /// Returns the configured chunk size in bytes.
+    ///
+    /// ```
+    /// use exi::strings::GlobalConfig;
+    /// let config = GlobalConfig::new().chunk_bytes(1024);
+    /// assert_eq!(config.get_chunk_bytes(), 1024);
+    /// ```
     pub const fn get_chunk_bytes(&self) -> u32 {
         self.chunk_bytes
     }
+    /// Returns the configured byte limit per table.
+    ///
+    /// ```
+    /// use exi::strings::GlobalConfig;
+    /// let config = GlobalConfig::new().max_bytes(4096);
+    /// assert_eq!(config.get_max_bytes(), 4096);
+    /// ```
     pub const fn get_max_bytes(&self) -> u64 {
         self.max_bytes
     }
+    /// Returns the configured string limit per table.
+    ///
+    /// ```
+    /// use exi::strings::GlobalConfig;
+    /// let config = GlobalConfig::new().max_strings(256);
+    /// assert_eq!(config.get_max_strings(), 256);
+    /// ```
     pub const fn get_max_strings(&self) -> u32 {
         self.max_strings
     }
@@ -498,6 +568,18 @@ impl<K: Kind> GlobalTable<K> {
 
     /// The number of references `id` has: 0 for a freed id or one never
     /// made.
+    ///
+    /// ```
+    /// # use exi::strings::{GlobalConfig, GlobalStrings};
+    /// let pool = GlobalStrings::new(GlobalConfig::new())?;
+    /// let entry = pool.values().intern("hello")?;
+    /// let id = entry.id();
+    /// let other = pool.values().intern("hello")?;
+    /// assert_eq!(pool.values().refs(id), 2);
+    /// drop(other);
+    /// assert_eq!(pool.values().refs(id), 1);
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub fn refs(&self, id: StrId<K>) -> u32 {
         self.inner_ref().entries.get(id.0 as usize).map_or(0, |e| e.refs)
     }
@@ -563,9 +645,28 @@ pub struct Held<'g, K: Kind> {
 }
 
 impl<'g, K: Kind> Held<'g, K> {
+    /// Returns the ID held by this handle.
+    ///
+    /// ```
+    /// # use exi::strings::{GlobalConfig, GlobalStrings};
+    /// let pool = GlobalStrings::new(GlobalConfig::new())?;
+    /// let entry = pool.values().intern("hello")?;
+    /// let same = pool.values().intern("hello")?;
+    /// assert_eq!(entry.id(), same.id());
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub fn id(&self) -> StrId<K> {
         self.id
     }
+    /// Borrows the string for the lifetime of the handle borrow.
+    ///
+    /// ```
+    /// # use exi::strings::{GlobalConfig, GlobalStrings};
+    /// let pool = GlobalStrings::new(GlobalConfig::new())?;
+    /// let entry = pool.values().intern("hello")?;
+    /// assert_eq!(entry.as_str(), "hello");
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub fn as_str(&self) -> &str {
         self.table.resolve(self.id)
     }
@@ -577,6 +678,14 @@ impl<'g, K: Kind> Held<'g, K> {
     }
     /// The table this handle belongs to, so a session can check that a
     /// handle comes from its own global tables.
+    ///
+    /// ```
+    /// # use exi::strings::{GlobalConfig, GlobalStrings};
+    /// let pool = GlobalStrings::new(GlobalConfig::new())?;
+    /// let entry = pool.values().intern("hello")?;
+    /// assert!(core::ptr::eq(entry.table(), pool.values()));
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub fn table(&self) -> &'g GlobalTable<K> {
         self.table
     }
@@ -668,14 +777,43 @@ impl<'t, K: Kind> PendingStr<'t, K> {
         Ok(())
     }
     /// Appends one character.
+    ///
+    /// ```
+    /// # use exi::strings::{GlobalConfig, GlobalStrings};
+    /// let pool = GlobalStrings::new(GlobalConfig::new())?;
+    /// let mut pending = pool.values().begin(4)?;
+    /// pending.push_char('é')?;
+    /// assert_eq!(pending.finish()?.as_str(), "é");
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub fn push_char(&mut self, c: char) -> Result<()> {
         let mut buf = [0u8; 4];
         self.push_str(c.encode_utf8(&mut buf))
     }
     /// Bytes appended so far.
+    ///
+    /// ```
+    /// # use exi::strings::{GlobalConfig, GlobalStrings};
+    /// let pool = GlobalStrings::new(GlobalConfig::new())?;
+    /// let mut pending = pool.values().begin(4)?;
+    /// pending.push_char('é')?;
+    /// assert_eq!(pending.len(), 2);
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub fn len(&self) -> u32 {
         self.len
     }
+    /// Tests whether any bytes have been appended.
+    ///
+    /// ```
+    /// # use exi::strings::{GlobalConfig, GlobalStrings};
+    /// let pool = GlobalStrings::new(GlobalConfig::new())?;
+    /// let mut pending = pool.values().begin(4)?;
+    /// assert!(pending.is_empty());
+    /// pending.push_str("hi")?;
+    /// assert!(!pending.is_empty());
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
@@ -831,15 +969,51 @@ impl GlobalStrings {
             values: GlobalTable::with_config(cfg),
         })
     }
+    /// Returns the table for namespace URIs.
+    ///
+    /// ```
+    /// # use exi::strings::{GlobalConfig, GlobalStrings};
+    /// let pool = GlobalStrings::new(GlobalConfig::new())?;
+    /// let entry = pool.uris().intern("urn:example")?;
+    /// assert_eq!(entry.as_str(), "urn:example");
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub fn uris(&self) -> &GlobalTable<Uri> {
         &self.uris
     }
+    /// Returns the table for prefixes.
+    ///
+    /// ```
+    /// # use exi::strings::{GlobalConfig, GlobalStrings};
+    /// let pool = GlobalStrings::new(GlobalConfig::new())?;
+    /// let entry = pool.prefixes().intern("n")?;
+    /// assert_eq!(entry.as_str(), "n");
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub fn prefixes(&self) -> &GlobalTable<Prefix> {
         &self.prefixes
     }
+    /// Returns the table for local names.
+    ///
+    /// ```
+    /// # use exi::strings::{GlobalConfig, GlobalStrings};
+    /// let pool = GlobalStrings::new(GlobalConfig::new())?;
+    /// let entry = pool.locals().intern("note")?;
+    /// assert_eq!(entry.as_str(), "note");
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub fn locals(&self) -> &GlobalTable<Local> {
         &self.locals
     }
+    /// Returns the table for string values.
+    ///
+    /// ```
+    /// # use exi::strings::{GlobalConfig, GlobalStrings};
+    /// let pool = GlobalStrings::new(GlobalConfig::new())?;
+    /// let entry = pool.values().intern("hello")?;
+    /// assert_eq!(entry.as_str(), "hello");
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub fn values(&self) -> &GlobalTable<Value> {
         &self.values
     }

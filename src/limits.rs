@@ -68,6 +68,11 @@ pub struct Limits {
 
 impl Limits {
     /// Defaults for hosts and servers (table above).
+    ///
+    /// ```
+    /// use exi::limits::Limits;
+    /// assert_eq!(Limits::new().get_max_depth(), 256);
+    /// ```
     pub const fn new() -> Self {
         Limits {
             max_depth: 256,
@@ -87,6 +92,11 @@ impl Limits {
         }
     }
     /// Small limits for microcontrollers with a heap (table above).
+    ///
+    /// ```
+    /// use exi::limits::Limits;
+    /// assert_eq!(Limits::device().get_max_depth(), 32);
+    /// ```
     pub const fn device() -> Self {
         Limits {
             max_depth: 32,
@@ -105,93 +115,286 @@ impl Limits {
             max_block_bytes: 65536,
         }
     }
+    /// Sets the maximum element nesting depth.
+    ///
+    /// ```
+    /// use exi::limits::Limits;
+    /// let limits = Limits::new().max_depth(8);
+    /// assert_eq!(limits.get_max_depth(), 8);
+    /// ```
     pub const fn max_depth(self, n: u32) -> Self {
         Limits { max_depth: n, ..self }
     }
+    /// Sets the maximum number of attributes and namespace declarations per element.
+    ///
+    /// ```
+    /// use exi::limits::Limits;
+    /// let limits = Limits::new().max_attributes(128);
+    /// assert_eq!(limits.get_max_attributes(), 128);
+    /// ```
     pub const fn max_attributes(self, n: u32) -> Self {
         Limits { max_attributes: n, ..self }
     }
+    /// Sets the maximum number of characters in one value, name, comment, PI or literal.
+    ///
+    /// ```
+    /// use exi::limits::Limits;
+    /// let limits = Limits::new().max_value_chars(128);
+    /// assert_eq!(limits.get_max_value_chars(), 128);
+    /// ```
     pub const fn max_value_chars(self, n: u64) -> Self {
         Limits { max_value_chars: n, ..self }
     }
+    /// Sets the maximum number of bytes in a binary value.
+    ///
+    /// ```
+    /// use exi::limits::Limits;
+    /// let limits = Limits::new().max_binary_bytes(128);
+    /// assert_eq!(limits.get_max_binary_bytes(), 128);
+    /// ```
     pub const fn max_binary_bytes(self, n: u64) -> Self {
         Limits { max_binary_bytes: n, ..self }
     }
+    /// Sets the maximum number of items in a list value.
+    ///
+    /// ```
+    /// use exi::limits::Limits;
+    /// let limits = Limits::new().max_list_items(128);
+    /// assert_eq!(limits.get_max_list_items(), 128);
+    /// ```
     pub const fn max_list_items(self, n: u32) -> Self {
         Limits { max_list_items: n, ..self }
     }
     /// At least 5 is needed to read every `u32`, and 10 for every
     /// `u64`. Values below 5 are accepted; the header then fails on
     /// large option values.
+    ///
+    /// ```
+    /// use exi::limits::Limits;
+    /// let limits = Limits::new().max_integer_octets(8);
+    /// assert_eq!(limits.get_max_integer_octets(), 8);
+    /// ```
     pub const fn max_integer_octets(self, n: u32) -> Self {
         Limits { max_integer_octets: n, ..self }
     }
     /// The number of name-table entries added during a session.
+    ///
+    /// ```
+    /// use exi::limits::Limits;
+    /// let limits = Limits::new().max_names(128);
+    /// assert_eq!(limits.get_max_names(), 128);
+    /// ```
     pub const fn max_names(self, n: u32) -> Self {
         Limits { max_names: n, ..self }
     }
     /// Bytes retained by the session for names and values it adds.
+    ///
+    /// ```
+    /// use exi::limits::Limits;
+    /// let limits = Limits::new().max_string_table_bytes(128);
+    /// assert_eq!(limits.get_max_string_table_bytes(), 128);
+    /// ```
     pub const fn max_string_table_bytes(self, n: u64) -> Self {
         Limits { max_string_table_bytes: n, ..self }
     }
+    /// Sets the maximum number of learned productions and built-in element grammars in a stream.
+    ///
+    /// ```
+    /// use exi::limits::Limits;
+    /// let limits = Limits::new().max_learned_productions(128);
+    /// assert_eq!(limits.get_max_learned_productions(), 128);
+    /// ```
     pub const fn max_learned_productions(self, n: u64) -> Self {
         Limits { max_learned_productions: n, ..self }
     }
+    /// Sets the maximum number of bytes in the header options document.
+    ///
+    /// ```
+    /// use exi::limits::Limits;
+    /// let limits = Limits::new().max_options_bytes(128);
+    /// assert_eq!(limits.get_max_options_bytes(), 128);
+    /// ```
     pub const fn max_options_bytes(self, n: u32) -> Self {
         Limits { max_options_bytes: n, ..self }
     }
+    /// Sets the maximum number of bytes produced by XML entity expansion.
+    ///
+    /// ```
+    /// use exi::limits::Limits;
+    /// let limits = Limits::new().max_expanded_bytes(128);
+    /// assert_eq!(limits.get_max_expanded_bytes(), 128);
+    /// ```
     pub const fn max_expanded_bytes(self, n: u64) -> Self {
         Limits { max_expanded_bytes: n, ..self }
     }
+    /// Sets the maximum nesting depth of XML entity expansion.
+    ///
+    /// ```
+    /// use exi::limits::Limits;
+    /// let limits = Limits::new().max_entity_depth(8);
+    /// assert_eq!(limits.get_max_entity_depth(), 8);
+    /// ```
     pub const fn max_entity_depth(self, n: u32) -> Self {
         Limits { max_entity_depth: n, ..self }
     }
+    /// Sets the maximum number of events in a pre-compression or compression block.
+    ///
+    /// ```
+    /// use exi::limits::Limits;
+    /// let limits = Limits::new().max_block_events(128);
+    /// assert_eq!(limits.get_max_block_events(), 128);
+    /// ```
     pub const fn max_block_events(self, n: u64) -> Self {
         Limits { max_block_events: n, ..self }
     }
+    /// Sets the maximum number of bytes one DEFLATE stream inflates to.
+    ///
+    /// ```
+    /// use exi::limits::Limits;
+    /// let limits = Limits::new().max_block_bytes(128);
+    /// assert_eq!(limits.get_max_block_bytes(), 128);
+    /// ```
     pub const fn max_block_bytes(self, n: u64) -> Self {
         Limits { max_block_bytes: n, ..self }
     }
 
+    /// Returns the maximum element nesting depth.
+    ///
+    /// ```
+    /// use exi::limits::Limits;
+    /// let limits = Limits::new().max_depth(8);
+    /// assert_eq!(limits.get_max_depth(), 8);
+    /// ```
     pub const fn get_max_depth(&self) -> u32 {
         self.max_depth
     }
+    /// Returns the maximum number of attributes and namespace declarations per element.
+    ///
+    /// ```
+    /// use exi::limits::Limits;
+    /// let limits = Limits::new().max_attributes(128);
+    /// assert_eq!(limits.get_max_attributes(), 128);
+    /// ```
     pub const fn get_max_attributes(&self) -> u32 {
         self.max_attributes
     }
+    /// Returns the maximum number of characters in one value, name, comment, PI or literal.
+    ///
+    /// ```
+    /// use exi::limits::Limits;
+    /// let limits = Limits::new().max_value_chars(128);
+    /// assert_eq!(limits.get_max_value_chars(), 128);
+    /// ```
     pub const fn get_max_value_chars(&self) -> u64 {
         self.max_value_chars
     }
+    /// Returns the maximum number of bytes in a binary value.
+    ///
+    /// ```
+    /// use exi::limits::Limits;
+    /// let limits = Limits::new().max_binary_bytes(128);
+    /// assert_eq!(limits.get_max_binary_bytes(), 128);
+    /// ```
     pub const fn get_max_binary_bytes(&self) -> u64 {
         self.max_binary_bytes
     }
+    /// Returns the maximum number of items in a list value.
+    ///
+    /// ```
+    /// use exi::limits::Limits;
+    /// let limits = Limits::new().max_list_items(128);
+    /// assert_eq!(limits.get_max_list_items(), 128);
+    /// ```
     pub const fn get_max_list_items(&self) -> u32 {
         self.max_list_items
     }
+    /// Returns the maximum number of octets in a variable-length integer.
+    ///
+    /// ```
+    /// use exi::limits::Limits;
+    /// let limits = Limits::new().max_integer_octets(8);
+    /// assert_eq!(limits.get_max_integer_octets(), 8);
+    /// ```
     pub const fn get_max_integer_octets(&self) -> u32 {
         self.max_integer_octets
     }
+    /// Returns the maximum number of name-table entries added in a session.
+    ///
+    /// ```
+    /// use exi::limits::Limits;
+    /// let limits = Limits::new().max_names(128);
+    /// assert_eq!(limits.get_max_names(), 128);
+    /// ```
     pub const fn get_max_names(&self) -> u32 {
         self.max_names
     }
+    /// Returns the maximum number of bytes retained for session strings.
+    ///
+    /// ```
+    /// use exi::limits::Limits;
+    /// let limits = Limits::new().max_string_table_bytes(128);
+    /// assert_eq!(limits.get_max_string_table_bytes(), 128);
+    /// ```
     pub const fn get_max_string_table_bytes(&self) -> u64 {
         self.max_string_table_bytes
     }
+    /// Returns the maximum number of learned productions and built-in element grammars in a stream.
+    ///
+    /// ```
+    /// use exi::limits::Limits;
+    /// let limits = Limits::new().max_learned_productions(128);
+    /// assert_eq!(limits.get_max_learned_productions(), 128);
+    /// ```
     pub const fn get_max_learned_productions(&self) -> u64 {
         self.max_learned_productions
     }
+    /// Returns the maximum number of bytes in the header options document.
+    ///
+    /// ```
+    /// use exi::limits::Limits;
+    /// let limits = Limits::new().max_options_bytes(128);
+    /// assert_eq!(limits.get_max_options_bytes(), 128);
+    /// ```
     pub const fn get_max_options_bytes(&self) -> u32 {
         self.max_options_bytes
     }
+    /// Returns the maximum number of bytes produced by XML entity expansion.
+    ///
+    /// ```
+    /// use exi::limits::Limits;
+    /// let limits = Limits::new().max_expanded_bytes(128);
+    /// assert_eq!(limits.get_max_expanded_bytes(), 128);
+    /// ```
     pub const fn get_max_expanded_bytes(&self) -> u64 {
         self.max_expanded_bytes
     }
+    /// Returns the maximum nesting depth of XML entity expansion.
+    ///
+    /// ```
+    /// use exi::limits::Limits;
+    /// let limits = Limits::new().max_entity_depth(8);
+    /// assert_eq!(limits.get_max_entity_depth(), 8);
+    /// ```
     pub const fn get_max_entity_depth(&self) -> u32 {
         self.max_entity_depth
     }
+    /// Returns the maximum number of events in a pre-compression or compression block.
+    ///
+    /// ```
+    /// use exi::limits::Limits;
+    /// let limits = Limits::new().max_block_events(128);
+    /// assert_eq!(limits.get_max_block_events(), 128);
+    /// ```
     pub const fn get_max_block_events(&self) -> u64 {
         self.max_block_events
     }
+    /// Returns the maximum number of bytes one DEFLATE stream inflates to.
+    ///
+    /// ```
+    /// use exi::limits::Limits;
+    /// let limits = Limits::new().max_block_bytes(128);
+    /// assert_eq!(limits.get_max_block_bytes(), 128);
+    /// ```
     pub const fn get_max_block_bytes(&self) -> u64 {
         self.max_block_bytes
     }

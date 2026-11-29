@@ -438,6 +438,26 @@ impl<S: Sink> EventSink for HtmlWriter<S> {
 /// An EXI stream as HTML text (`<!DOCTYPE html>` first unless it
 /// carries a DOCTYPE).
 ///
+/// ```
+/// # #[cfg(any(not(feature = "bare-header-only"), feature = "header-options"))] {
+/// use exi::{Coding, EventSink, Options, Writer, WriterConfig};
+/// use exi::grammar::GrammarSet;
+/// use exi::html::decode_to_html;
+/// # use exi::strings::{GlobalConfig, GlobalStrings};
+/// let pool = GlobalStrings::new(GlobalConfig::new())?;
+/// let set = GrammarSet::schemaless();
+/// let grammars = set.attach(&pool)?;
+/// let options = Options::builder().coding(Coding::ByteAligned).build()?;
+/// let mut writer = Writer::new(Vec::new(), WriterConfig::new(options, &grammars))?;
+/// writer.start_document()?;
+/// writer.start_element(("http://www.w3.org/1999/xhtml", "br"))?;
+/// writer.end_element()?;
+/// writer.end_document()?;
+/// assert_eq!(decode_to_html(&writer.into_sink(), &grammars)?, "<!DOCTYPE html><br>");
+/// # }
+/// # Ok::<(), exi::Error>(())
+/// ```
+///
 /// # Errors
 ///
 /// The reader's errors; `ErrorKind::Truncated` for a stream that ends

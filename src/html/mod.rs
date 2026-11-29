@@ -135,6 +135,16 @@ impl Default for HtmlOptions {
 impl HtmlOptions {
     /// Rewrite bad names, drop the DOCTYPE, keep comments (the EXI
     /// writer drops them unless `Preserve.comments`).
+    ///
+    /// ```
+    /// # #[cfg(feature = "html5ever")] {
+    /// use exi::html::{HtmlOptions, html_to_xhtml_with};
+    /// let options = HtmlOptions::new();
+    /// let xhtml = html_to_xhtml_with("<!--note--><p @click=go>x", &options)?;
+    /// assert!(xhtml.contains("<!--note-->") && xhtml.contains("U000040click"));
+    /// # }
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub fn new() -> Self {
         HtmlOptions {
             coercion: Coercion::Rewrite,
@@ -142,17 +152,48 @@ impl HtmlOptions {
             keep_comments: true,
         }
     }
+    /// Selects how to handle names that XML cannot represent.
+    ///
+    /// ```
+    /// # #[cfg(feature = "html5ever")] {
+    /// use exi::html::{HtmlOptions, html_to_xhtml_with, Coercion};
+    /// let options = HtmlOptions::new().coercion(Coercion::Drop);
+    /// let xhtml = html_to_xhtml_with("<p @click=go>x", &options)?;
+    /// assert!(!xhtml.contains("click"));
+    /// # }
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub fn coercion(mut self, c: Coercion) -> Self {
         self.coercion = c;
         self
     }
     /// Pass `<!DOCTYPE …>` on as a Doctype event. Default off: the HTML
     /// writer writes `<!DOCTYPE html>` anyway.
+    ///
+    /// ```
+    /// # #[cfg(feature = "html5ever")] {
+    /// use exi::html::{HtmlOptions, html_to_xhtml_with};
+    /// let options = HtmlOptions::new().keep_doctype(true);
+    /// let xhtml = html_to_xhtml_with("<!doctype html><p>x", &options)?;
+    /// assert!(xhtml.starts_with("<!DOCTYPE html>"));
+    /// # }
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub fn keep_doctype(mut self, on: bool) -> Self {
         self.keep_doctype = on;
         self
     }
     /// Pass comments on. Default on.
+    ///
+    /// ```
+    /// # #[cfg(feature = "html5ever")] {
+    /// use exi::html::{HtmlOptions, html_to_xhtml_with};
+    /// let options = HtmlOptions::new().keep_comments(false);
+    /// let xhtml = html_to_xhtml_with("<!--note--><p>x", &options)?;
+    /// assert!(!xhtml.contains("<!--note-->"));
+    /// # }
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub fn keep_comments(mut self, on: bool) -> Self {
         self.keep_comments = on;
         self
@@ -309,11 +350,36 @@ pub struct HtmlSerializer<'s, S: EventSink> {
 }
 
 impl<'s, S: EventSink> HtmlSerializer<'s, S> {
+    /// Creates a serializer that sends HTML tree events to the sink.
+    ///
+    /// ```
+    /// use exi::html::{HtmlOptions, HtmlSerializer};
+    /// use exi::{OwnedEvent, OwnedValue};
+    /// use markup5ever::serialize::Serializer;
+    /// let mut events = Vec::<OwnedEvent>::new();
+    /// let mut serializer = HtmlSerializer::new(&mut events, HtmlOptions::new());
+    /// serializer.write_text("hello").unwrap();
+    /// serializer.finish()?;
+    /// assert_eq!(events, [OwnedEvent::StartDocument,
+    ///     OwnedEvent::Characters(OwnedValue::Str("hello".into())),
+    ///     OwnedEvent::EndDocument]);
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub fn new(sink: &'s mut S, opts: HtmlOptions) -> Self {
         HtmlSerializer { sink, opts, started: false, error: None }
     }
 
     /// Ends the document: EndDocument, and the first error, if any.
+    ///
+    /// ```
+    /// use exi::html::{HtmlOptions, HtmlSerializer};
+    /// use exi::OwnedEvent;
+    /// let mut events = Vec::<OwnedEvent>::new();
+    /// let serializer = HtmlSerializer::new(&mut events, HtmlOptions::new());
+    /// serializer.finish()?;
+    /// assert_eq!(events, [OwnedEvent::StartDocument, OwnedEvent::EndDocument]);
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub fn finish(mut self) -> Result<()> {
         if let Some(e) = self.error.take() {
             return Err(e);

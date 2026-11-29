@@ -138,6 +138,13 @@ pub enum Value<'a> {
 impl<'a> Value<'a> {
     /// The canonical lexical form (module table), written into `buf`.
     ///
+    /// ```
+    /// use exi::Value;
+    /// let mut buf = [0; 8];
+    /// assert_eq!(Value::Int(-42).write_lexical(&mut buf)?, "-42");
+    /// # Ok::<(), exi::Error>(())
+    /// ```
+    ///
     /// # Errors
     ///
     /// `ErrorKind::BufferFull` when `buf` is too small;
@@ -154,6 +161,11 @@ impl<'a> Value<'a> {
         Ok(core::str::from_utf8(&buf[..len]).expect("UTF-8"))
     }
     /// The text of `Str`, `BigInt`, `BigDecimal` and `Enum`.
+    ///
+    /// ```
+    /// use exi::Value;
+    /// assert_eq!(Value::Str("note").as_str(), Some("note"));
+    /// ```
     pub fn as_str(&self) -> Option<&'a str> {
         match *self {
             Value::Str(s) | Value::BigInt(s) | Value::BigDecimal(s) => Some(s),
@@ -161,15 +173,33 @@ impl<'a> Value<'a> {
             _ => None,
         }
     }
+    /// Returns the integer from an integer value.
+    ///
+    /// ```
+    /// use exi::Value;
+    /// assert_eq!(Value::Int(42).as_i64(), Some(42));
+    /// ```
     pub fn as_i64(&self) -> Option<i64> {
         if let Value::Int(i) = *self { Some(i) } else { None }
     }
+    /// Returns the boolean from either boolean representation.
+    ///
+    /// ```
+    /// use exi::Value;
+    /// assert_eq!(Value::BoolDigit(true).as_bool(), Some(true));
+    /// ```
     pub fn as_bool(&self) -> Option<bool> {
         match *self {
             Value::Bool(b) | Value::BoolDigit(b) => Some(b),
             _ => None,
         }
     }
+    /// Copies the value into an owned value.
+    ///
+    /// ```
+    /// use exi::{Value, OwnedValue};
+    /// assert_eq!(Value::Str("note").to_owned(), OwnedValue::Str("note".into()));
+    /// ```
     pub fn to_owned(&self) -> OwnedValue {
         match *self {
             Value::Str(s) => OwnedValue::Str(s.into()),
@@ -213,21 +243,47 @@ pub enum ListRef<'a> {
 }
 
 impl<'a> ListRef<'a> {
+    /// Returns the number of items.
+    ///
+    /// ```
+    /// use exi::{ListRef, Value};
+    /// assert_eq!(ListRef::Values(&[Value::Int(1)]).len(), 1);
+    /// ```
     pub fn len(&self) -> usize {
         match self {
             ListRef::Values(v) => v.len(),
             ListRef::Owned(v) => v.len(),
         }
     }
+    /// Tests whether the list has no items.
+    ///
+    /// ```
+    /// use exi::ListRef;
+    /// assert!(ListRef::Values(&[]).is_empty());
+    /// ```
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+    /// Returns the item at a zero-based index, or `None` if it is out of range.
+    ///
+    /// ```
+    /// use exi::{ListRef, Value};
+    /// assert_eq!(ListRef::Values(&[Value::Int(1)]).get(0), Some(Value::Int(1)));
+    /// ```
     pub fn get(&self, i: usize) -> Option<Value<'a>> {
         match self {
             ListRef::Values(v) => v.get(i).copied(),
             ListRef::Owned(v) => v.get(i).map(OwnedValue::as_value),
         }
     }
+    /// Yields each list item in order.
+    ///
+    /// ```
+    /// use exi::{ListRef, Value};
+    /// let values = [Value::Int(1), Value::Int(2)];
+    /// let items = ListRef::Values(&values);
+    /// assert_eq!(items.iter().collect::<Vec<_>>(), values);
+    /// ```
     pub fn iter(&self) -> impl Iterator<Item = Value<'a>> + '_ {
         (0..self.len()).map(|i| self.get(i).expect("index below len"))
     }
@@ -273,6 +329,12 @@ pub struct Decimal {
 }
 
 impl Decimal {
+    /// Creates a decimal from its sign, integral part and fractional digits.
+    ///
+    /// ```
+    /// use exi::Decimal;
+    /// assert_eq!(Decimal::new(false, 3, 5, 2).fraction_digits, 2);
+    /// ```
     pub const fn new(
         negative: bool,
         integral: u64,
@@ -283,6 +345,11 @@ impl Decimal {
     }
     /// `value / 10^fraction_digits`: a scaled integer, as sensors
     /// report readings.
+    ///
+    /// ```
+    /// use exi::Decimal;
+    /// assert_eq!(Decimal::from_scaled(-305, 2), Decimal::new(true, 3, 5, 2));
+    /// ```
     pub const fn from_scaled(value: i64, fraction_digits: u8) -> Self {
         let negative = value < 0;
         let magnitude = value.unsigned_abs();
@@ -327,15 +394,33 @@ impl Float {
     pub const NEG_INFINITY: Float = Float { mantissa: -1, exponent: -16384 };
     pub const NAN: Float = Float { mantissa: 0, exponent: -16384 };
 
+    /// Tests whether the value is NaN.
+    ///
+    /// ```
+    /// use exi::Float;
+    /// assert!(Float::NAN.is_nan());
+    /// ```
     pub const fn is_nan(self) -> bool {
         self.exponent == Self::SPECIAL_EXPONENT
             && self.mantissa != 1
             && self.mantissa != -1
     }
+    /// Tests whether the value is positive or negative infinity.
+    ///
+    /// ```
+    /// use exi::Float;
+    /// assert!(Float::NEG_INFINITY.is_infinite());
+    /// ```
     pub const fn is_infinite(self) -> bool {
         self.exponent == Self::SPECIAL_EXPONENT
             && (self.mantissa == 1 || self.mantissa == -1)
     }
+    /// Tests whether the value is finite.
+    ///
+    /// ```
+    /// use exi::Float;
+    /// assert!(Float { mantissa: 12, exponent: -1 }.is_finite());
+    /// ```
     pub const fn is_finite(self) -> bool {
         self.exponent != Self::SPECIAL_EXPONENT
     }
@@ -398,12 +483,30 @@ pub struct ValueFlags(u8);
 impl ValueFlags {
     pub const UNTYPED: ValueFlags = ValueFlags(1);
     pub const LEXICAL: ValueFlags = ValueFlags(2);
+    /// Returns an empty set of value flags.
+    ///
+    /// ```
+    /// use exi::value::ValueFlags;
+    /// assert_eq!(ValueFlags::empty().bits(), 0);
+    /// ```
     pub const fn empty() -> Self {
         ValueFlags(0)
     }
+    /// Returns the raw value flag bits.
+    ///
+    /// ```
+    /// use exi::value::ValueFlags;
+    /// assert_eq!(ValueFlags::UNTYPED.bits(), 1);
+    /// ```
     pub const fn bits(self) -> u8 {
         self.0
     }
+    /// Tests whether every requested flag is set.
+    ///
+    /// ```
+    /// use exi::value::ValueFlags;
+    /// assert!((ValueFlags::UNTYPED | ValueFlags::LEXICAL).contains(ValueFlags::LEXICAL));
+    /// ```
     pub const fn contains(self, other: ValueFlags) -> bool {
         self.0 & other.0 == other.0
     }
@@ -436,6 +539,12 @@ pub enum OwnedValue {
 }
 
 impl OwnedValue {
+    /// Borrows the value and its payload.
+    ///
+    /// ```
+    /// use exi::{Value, OwnedValue};
+    /// assert_eq!(OwnedValue::Str("note".into()).as_value(), Value::Str("note"));
+    /// ```
     pub fn as_value(&self) -> Value<'_> {
         match self {
             OwnedValue::Str(s) => Value::Str(s),
@@ -473,6 +582,12 @@ mod sealed {
 /// assert_eq!(true.to_value(), Value::Bool(true));
 /// ```
 pub trait IntoValue: sealed::Sealed {
+    /// Returns the EXI value represented by this input.
+    ///
+    /// ```
+    /// use exi::{IntoValue, Value};
+    /// assert_eq!(42_i64.to_value(), Value::Int(42));
+    /// ```
     fn to_value(&self) -> Value<'_>;
 }
 

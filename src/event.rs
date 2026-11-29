@@ -95,6 +95,12 @@ pub enum Event<'a> {
 }
 
 impl Event<'_> {
+    /// Returns the event kind.
+    ///
+    /// ```
+    /// use exi::{Event, EventKind};
+    /// assert_eq!(Event::StartDocument.kind(), EventKind::SD);
+    /// ```
     pub fn kind(&self) -> EventKind {
         match self {
             Event::StartDocument => EventKind::SD,
@@ -111,6 +117,12 @@ impl Event<'_> {
             Event::SelfContained => EventKind::SC,
         }
     }
+    /// Copies the event and its payload into an owned event.
+    ///
+    /// ```
+    /// use exi::{Event, OwnedEvent};
+    /// assert_eq!(Event::Comment("note").to_owned(), OwnedEvent::Comment("note".into()));
+    /// ```
     pub fn to_owned(&self) -> OwnedEvent {
         match *self {
             Event::StartDocument => OwnedEvent::StartDocument,
@@ -237,6 +249,11 @@ pub enum OwnedEvent {
 
 impl OwnedEvent {
     /// Borrows the event.
+    ///
+    /// ```
+    /// use exi::{Event, OwnedEvent};
+    /// assert!(matches!(OwnedEvent::Comment("note".into()).as_event(), Event::Comment("note")));
+    /// ```
     pub fn as_event(&self) -> Event<'_> {
         match self {
             OwnedEvent::StartDocument => Event::StartDocument,

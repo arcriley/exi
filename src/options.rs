@@ -110,15 +110,39 @@ impl Preserve {
     pub const LEXICAL_VALUES: Preserve = Preserve(4);
     pub const COMMENTS: Preserve = Preserve(8);
     pub const PIS: Preserve = Preserve(16);
+    /// Returns an empty set of fidelity flags.
+    ///
+    /// ```
+    /// use exi::Preserve;
+    /// assert_eq!(Preserve::empty().bits(), 0);
+    /// ```
     pub const fn empty() -> Self {
         Preserve(0)
     }
+    /// Returns all fidelity flags.
+    ///
+    /// ```
+    /// use exi::Preserve;
+    /// assert_eq!(Preserve::all().bits(), 0b1_1111);
+    /// ```
     pub const fn all() -> Self {
         Preserve(0b1_1111)
     }
+    /// Tests whether the set is empty.
+    ///
+    /// ```
+    /// use exi::Preserve;
+    /// assert!(Preserve::empty().is_empty());
+    /// ```
     pub const fn is_empty(self) -> bool {
         self.0 == 0
     }
+    /// Returns the raw fidelity flag bits.
+    ///
+    /// ```
+    /// use exi::Preserve;
+    /// assert_eq!(Preserve::COMMENTS.bits(), 8);
+    /// ```
     pub const fn bits(self) -> u8 {
         self.0
     }
@@ -147,6 +171,12 @@ impl Preserve {
     pub const fn from_bits_truncate(bits: u8) -> Self {
         Preserve(bits & Self::all().0)
     }
+    /// Tests whether every requested flag is set.
+    ///
+    /// ```
+    /// use exi::Preserve;
+    /// assert!((Preserve::COMMENTS | Preserve::PIS).contains(Preserve::PIS));
+    /// ```
     pub const fn contains(self, other: Preserve) -> bool {
         self.0 & other.0 == other.0
     }
@@ -229,42 +259,137 @@ pub struct Options {
 }
 
 impl Options {
+    /// Starts a builder with the default options.
+    ///
+    /// ```
+    /// use exi::Options;
+    /// assert!(Options::builder().build()?.is_default());
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub fn builder() -> OptionsBuilder {
         OptionsBuilder { options: Options::default() }
     }
+    /// Returns the body coding.
+    ///
+    /// ```
+    /// use exi::{Coding, Options};
+    /// let options = Options::builder().coding(Coding::ByteAligned).build()?;
+    /// assert_eq!(options.coding(), Coding::ByteAligned);
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub const fn coding(&self) -> Coding {
         self.coding
     }
+    /// Returns the strict grammar mode.
+    ///
+    /// ```
+    /// use exi::{Coding, Options};
+    /// let options = Options::builder().coding(Coding::ByteAligned).strict(true).build()?;
+    /// assert!(options.strict());
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub const fn strict(&self) -> bool {
         self.strict
     }
+    /// Returns the fragment mode.
+    ///
+    /// ```
+    /// use exi::{Coding, Options};
+    /// let options = Options::builder().coding(Coding::ByteAligned).fragment(true).build()?;
+    /// assert!(options.fragment());
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub const fn fragment(&self) -> bool {
         self.fragment
     }
+    /// Returns the self-contained element support.
+    ///
+    /// ```
+    /// use exi::{Coding, Options};
+    /// let options = Options::builder().coding(Coding::ByteAligned).self_contained(true).build()?;
+    /// assert!(options.self_contained());
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub const fn self_contained(&self) -> bool {
         self.self_contained
     }
+    /// Returns the fidelity flags.
+    ///
+    /// ```
+    /// use exi::{Coding, Options, Preserve};
+    /// let options = Options::builder().coding(Coding::ByteAligned).preserve(Preserve::COMMENTS).build()?;
+    /// assert_eq!(options.preserve(), Preserve::COMMENTS);
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub const fn preserve(&self) -> Preserve {
         self.preserve
     }
+    /// Returns the maximum number of values in a compression block.
+    ///
+    /// ```
+    /// use exi::{Coding, Options};
+    /// let options = Options::builder().coding(Coding::ByteAligned).block_size(256).build()?;
+    /// assert_eq!(options.block_size(), 256);
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub const fn block_size(&self) -> u32 {
         self.block_size
     }
+    /// Returns the maximum string length in characters eligible for the value partition.
+    ///
+    /// ```
+    /// use exi::{Coding, Options};
+    /// let options = Options::builder().coding(Coding::ByteAligned).value_max_length(Some(64)).build()?;
+    /// assert_eq!(options.value_max_length(), Some(64));
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub const fn value_max_length(&self) -> Option<u32> {
         self.value_max_length
     }
+    /// Returns the maximum number of values in the global value partition.
+    ///
+    /// ```
+    /// use exi::{Coding, Options};
+    /// let options = Options::builder().coding(Coding::ByteAligned)
+    ///     .value_partition_capacity(Some(128)).build()?;
+    /// assert_eq!(options.value_partition_capacity(), Some(128));
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub const fn value_partition_capacity(&self) -> Option<u32> {
         self.value_partition_capacity
     }
+    /// Returns the schema identifier.
+    ///
+    /// ```
+    /// use exi::{Coding, Options, SchemaId};
+    /// let options = Options::builder().coding(Coding::ByteAligned)
+    ///     .schema_id(SchemaId::Id("urn:example".into())).build()?;
+    /// assert_eq!(options.schema_id(), &SchemaId::Id("urn:example".into()));
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub const fn schema_id(&self) -> &SchemaId {
         &self.schema_id
     }
     /// True when every option has its default value: an options
     /// document for these options is empty (`<header/>`).
+    ///
+    /// ```
+    /// use exi::Options;
+    /// assert!(Options::default().is_default());
+    /// ```
     pub fn is_default(&self) -> bool {
         *self == Options::default()
     }
     /// A builder starting from these options.
+    ///
+    /// ```
+    /// use exi::Options;
+    /// let original = Options::builder().fragment(true).build()?;
+    /// let revised = original.to_builder().fragment(false).build()?;
+    /// assert!(original.fragment());
+    /// assert!(!revised.fragment());
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub fn to_builder(&self) -> OptionsBuilder {
         OptionsBuilder { options: self.clone() }
     }
@@ -311,40 +436,122 @@ pub struct OptionsBuilder {
 }
 
 impl OptionsBuilder {
+    /// Sets the body coding.
+    ///
+    /// ```
+    /// use exi::{Coding, Options};
+    /// let options = Options::builder().coding(Coding::ByteAligned).build()?;
+    /// assert_eq!(options.coding(), Coding::ByteAligned);
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub fn coding(self, c: Coding) -> Self {
         OptionsBuilder { options: Options { coding: c, ..self.options } }
     }
+    /// Sets the strict grammar mode.
+    ///
+    /// ```
+    /// use exi::{Coding, Options};
+    /// let options = Options::builder().coding(Coding::ByteAligned).strict(true).build()?;
+    /// assert!(options.strict());
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub fn strict(self, on: bool) -> Self {
         OptionsBuilder { options: Options { strict: on, ..self.options } }
     }
+    /// Sets the fragment mode.
+    ///
+    /// ```
+    /// use exi::{Coding, Options};
+    /// let options = Options::builder().coding(Coding::ByteAligned).fragment(true).build()?;
+    /// assert!(options.fragment());
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub fn fragment(self, on: bool) -> Self {
         OptionsBuilder { options: Options { fragment: on, ..self.options } }
     }
+    /// Sets the self-contained element support.
+    ///
+    /// ```
+    /// use exi::{Coding, Options};
+    /// let options = Options::builder().coding(Coding::ByteAligned).self_contained(true).build()?;
+    /// assert!(options.self_contained());
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub fn self_contained(self, on: bool) -> Self {
         OptionsBuilder {
             options: Options { self_contained: on, ..self.options },
         }
     }
     /// Replaces the preserve flags.
+    ///
+    /// ```
+    /// use exi::{Coding, Options, Preserve};
+    /// let options = Options::builder().coding(Coding::ByteAligned).preserve(Preserve::COMMENTS).build()?;
+    /// assert_eq!(options.preserve(), Preserve::COMMENTS);
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub fn preserve(self, p: Preserve) -> Self {
         OptionsBuilder { options: Options { preserve: p, ..self.options } }
     }
+    /// Sets the maximum number of values in a compression block.
+    ///
+    /// ```
+    /// use exi::{Coding, Options};
+    /// let options = Options::builder().coding(Coding::ByteAligned).block_size(256).build()?;
+    /// assert_eq!(options.block_size(), 256);
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub fn block_size(self, n: u32) -> Self {
         OptionsBuilder { options: Options { block_size: n, ..self.options } }
     }
+    /// Sets the maximum string length in characters eligible for the value partition.
+    ///
+    /// ```
+    /// use exi::{Coding, Options};
+    /// let options = Options::builder().coding(Coding::ByteAligned).value_max_length(Some(64)).build()?;
+    /// assert_eq!(options.value_max_length(), Some(64));
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub fn value_max_length(self, n: Option<u32>) -> Self {
         OptionsBuilder {
             options: Options { value_max_length: n, ..self.options },
         }
     }
+    /// Sets the maximum number of values in the global value partition.
+    ///
+    /// ```
+    /// use exi::{Coding, Options};
+    /// let options = Options::builder().coding(Coding::ByteAligned)
+    ///     .value_partition_capacity(Some(128)).build()?;
+    /// assert_eq!(options.value_partition_capacity(), Some(128));
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub fn value_partition_capacity(self, n: Option<u32>) -> Self {
         OptionsBuilder {
             options: Options { value_partition_capacity: n, ..self.options },
         }
     }
+    /// Sets the schema identifier.
+    ///
+    /// ```
+    /// use exi::{Coding, Options, SchemaId};
+    /// let options = Options::builder().coding(Coding::ByteAligned)
+    ///     .schema_id(SchemaId::Id("urn:example".into())).build()?;
+    /// assert_eq!(options.schema_id(), &SchemaId::Id("urn:example".into()));
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub fn schema_id(self, id: SchemaId) -> Self {
         OptionsBuilder { options: Options { schema_id: id, ..self.options } }
     }
+    /// Validates and returns the configured options.
+    ///
+    /// ```
+    /// use exi::Options;
+    /// let options = Options::builder().block_size(256).build()?;
+    /// assert_eq!(options.block_size(), 256);
+    /// # Ok::<(), exi::Error>(())
+    /// ```
+    ///
     /// # Errors
     ///
     /// `ErrorKind::Arg` for a combination in the module documentation's

@@ -109,6 +109,14 @@ fn copy_split(first: &[u8], second: &[u8], pos: usize, out: &mut [u8]) {
 pub trait Sink {
     /// Takes all of `octets`, or none of them.
     ///
+    /// ```
+    /// use exi::coding::Sink;
+    /// let mut bytes = vec![1];
+    /// Sink::write(&mut bytes, &[2, 3])?;
+    /// assert_eq!(bytes, [1, 2, 3]);
+    /// # Ok::<(), exi::Error>(())
+    /// ```
+    ///
     /// # Errors
     ///
     /// `ErrorKind::BufferFull` when a fixed buffer has too little room;
@@ -149,16 +157,54 @@ pub struct SliceSink<'a> {
 }
 
 impl<'a> SliceSink<'a> {
+    /// Creates an empty sink over the buffer.
+    ///
+    /// ```
+    /// use exi::coding::SliceSink;
+    /// let mut buf = [0; 4];
+    /// assert_eq!(SliceSink::new(&mut buf).remaining(), 4);
+    /// ```
     pub fn new(buf: &'a mut [u8]) -> Self {
         SliceSink { buf, len: 0 }
     }
+    /// Borrows the bytes written so far.
+    ///
+    /// ```
+    /// use exi::coding::{Sink, SliceSink};
+    /// let mut buf = [0; 4];
+    /// let mut sink = SliceSink::new(&mut buf);
+    /// sink.write(b"ab")?;
+    /// assert_eq!(sink.written(), b"ab");
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub fn written(&self) -> &[u8] {
         &self.buf[..self.len]
     }
+    /// Returns how many more bytes fit in the buffer.
+    ///
+    /// ```
+    /// use exi::coding::{Sink, SliceSink};
+    /// let mut buf = [0; 4];
+    /// let mut sink = SliceSink::new(&mut buf);
+    /// sink.write(b"ab")?;
+    /// assert_eq!(sink.remaining(), 2);
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub fn remaining(&self) -> usize {
         self.buf.len() - self.len
     }
     /// Forgets what was written, keeping the buffer.
+    ///
+    /// ```
+    /// use exi::coding::{Sink, SliceSink};
+    /// let mut buf = [0; 4];
+    /// let mut sink = SliceSink::new(&mut buf);
+    /// sink.write(b"ab")?;
+    /// sink.clear();
+    /// sink.write(b"c")?;
+    /// assert_eq!(sink.written(), b"c");
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     pub fn clear(&mut self) {
         self.len = 0;
     }
@@ -205,6 +251,14 @@ pub trait Encoder {
     /// Writes `value` as an n-bit unsigned integer of `width` bits
     /// (module documentation).
     ///
+    /// ```
+    /// use exi::coding::{Channel, Encoder, byte_aligned::ByteEncoder};
+    /// let mut encoder = ByteEncoder::new(Vec::new());
+    /// encoder.nbit(Channel::Structure, 5, 3)?;
+    /// assert_eq!(encoder.into_sink(), [5]);
+    /// # Ok::<(), exi::Error>(())
+    /// ```
+    ///
     /// # Errors
     ///
     /// `ErrorKind::Internal` when `width > 32` or `value ≥ 2^width`: a
@@ -214,24 +268,65 @@ pub trait Encoder {
     /// Writes raw octets: the content of a binary value. In bit-packed
     /// coding each octet is 8 bits at the current bit position; in
     /// byte-aligned coding the octets as they are.
+    ///
+    /// ```
+    /// use exi::coding::{Channel, Encoder, byte_aligned::ByteEncoder};
+    /// let mut encoder = ByteEncoder::new(Vec::new());
+    /// encoder.octets(Channel::Structure, b"ab")?;
+    /// assert_eq!(encoder.into_sink(), b"ab");
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     fn octets(&mut self, ch: Channel, data: &[u8]) -> Result<()>;
 
     /// Pads with zero bits to the next octet boundary. A no-op when
     /// already aligned, which byte-aligned coding always is.
+    ///
+    /// ```
+    /// use exi::coding::{Channel, Encoder, byte_aligned::ByteEncoder};
+    /// let mut encoder = ByteEncoder::new(Vec::new());
+    /// encoder.nbit(Channel::Structure, 5, 3)?;
+    /// encoder.align()?;
+    /// assert_eq!(encoder.bit_position(), 8);
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     fn align(&mut self) -> Result<()>;
 
     /// Bits written so far, padding included.
+    ///
+    /// ```
+    /// use exi::coding::{Channel, Encoder, byte_aligned::ByteEncoder};
+    /// let mut encoder = ByteEncoder::new(Vec::new());
+    /// encoder.nbit(Channel::Structure, 5, 3)?;
+    /// assert_eq!(encoder.bit_position(), 8);
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     fn bit_position(&self) -> u64;
 
     /// Pushes every complete octet to the sink and returns how many
     /// bits are still held because they do not fill an octet (0–7;
     /// always 0 for byte-aligned coding).
+    ///
+    /// ```
+    /// use exi::coding::{Channel, Encoder, byte_aligned::ByteEncoder};
+    /// let mut encoder = ByteEncoder::new(Vec::new());
+    /// encoder.nbit(Channel::Structure, 5, 3)?;
+    /// assert_eq!(encoder.flush()?, 0);
+    /// assert_eq!(encoder.into_sink(), [5]);
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     fn flush(&mut self) -> Result<u8>;
 }
 
 /// Reads n-bit values and octets. Implemented by each coding.
 pub trait Decoder {
     /// Reads an n-bit unsigned integer of `width` bits (`width ≤ 32`).
+    ///
+    /// ```
+    /// use exi::coding::{Channel, Decoder, byte_aligned::ByteDecoder};
+    /// let mut decoder = ByteDecoder::new(&[5], &[]);
+    /// assert_eq!(decoder.nbit(Channel::Structure, 3)?, 5);
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     ///
     /// # Errors
     ///
@@ -241,6 +336,15 @@ pub trait Decoder {
 
     /// Fills `out` with octets (binary content).
     ///
+    /// ```
+    /// use exi::coding::{Channel, Decoder, byte_aligned::ByteDecoder};
+    /// let mut decoder = ByteDecoder::new(b"ab", &[]);
+    /// let mut buf = [0; 2];
+    /// decoder.octets(Channel::Structure, &mut buf)?;
+    /// assert_eq!(&buf, b"ab");
+    /// # Ok::<(), exi::Error>(())
+    /// ```
+    ///
     /// # Errors
     ///
     /// `ErrorKind::Truncated` when the input ends first; nothing is
@@ -248,15 +352,38 @@ pub trait Decoder {
     fn octets(&mut self, ch: Channel, out: &mut [u8]) -> Result<()>;
 
     /// Skips to the next octet boundary.
+    ///
+    /// ```
+    /// use exi::coding::{Decoder, byte_aligned::ByteDecoder};
+    /// let mut decoder = ByteDecoder::new(b"ab", &[]);
+    /// decoder.align();
+    /// assert_eq!(decoder.bit_position(), 0);
+    /// ```
     fn align(&mut self);
 
     /// Bits read so far.
+    ///
+    /// ```
+    /// use exi::coding::{Channel, Decoder, byte_aligned::ByteDecoder};
+    /// let mut decoder = ByteDecoder::new(b"ab", &[]);
+    /// decoder.nbit(Channel::Structure, 8)?;
+    /// assert_eq!(decoder.bit_position(), 8);
+    /// # Ok::<(), exi::Error>(())
+    /// ```
     fn bit_position(&self) -> u64;
 
     /// The ASCII fast path for strings: consumes up to `max` octets
     /// below 128 that come next, appends them to `out` as characters,
     /// and returns how many. Only byte-aligned coding lays characters
     /// out this way; the default does nothing and returns 0.
+    ///
+    /// ```
+    /// use exi::coding::{Channel, Decoder, byte_aligned::ByteDecoder};
+    /// let mut decoder = ByteDecoder::new(b"abc", &[]);
+    /// let mut text = String::new();
+    /// assert_eq!(decoder.take_ascii(Channel::Structure, 2, &mut text), 2);
+    /// assert_eq!(text, "ab");
+    /// ```
     fn take_ascii(
         &mut self,
         ch: Channel,

@@ -41,6 +41,11 @@ const MAX: usize = 255;
 
 /// The sorted set of characters `pattern` can match, or `None` (see the
 /// module docs).
+///
+/// ```
+/// use exi::xsd::regex::char_set;
+/// assert_eq!(char_set("[a-c]+"), Some(vec!['a', 'b', 'c']));
+/// ```
 pub fn char_set(pattern: &str) -> Option<Vec<char>> {
     let chars: Vec<char> = pattern.chars().collect();
     let mut p = P { s: &chars, i: 0, set: BTreeSet::new() };

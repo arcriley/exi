@@ -5,7 +5,6 @@ edition = "2024"
 rust-version = "1.87"
 license = "MIT OR Apache-2.0"
 description = "W3C EXI 1.0 (libexi)"
-publish = false
 
 [lib]
 crate-type = ["rlib"]

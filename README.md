@@ -1,13 +1,10 @@
-<p align="center"><img src="exi-logo.svg" alt="exi" width="480"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/arcriley/exi/main/exi-logo.svg" alt="exi" width="480"></p>
 
 # exi
 
 exi is an implementation of the W3C [Efficient XML Interchange (EXI) 1.0](https://www.w3.org/TR/exi/)
 format in Rust, with a C ABI. EXI is a compact binary form of XML: any XML document can
 be sent as EXI and turned back into the same XML.
-
-exi is not released yet. The version is 0.0.0, the crate is not on crates.io, and the
-API, the C ABI and the `.exig` format can still change.
 
 ## What it does
 
@@ -153,6 +150,15 @@ benches/compare.sh            # against xmllint, gzip, xz, zstd and EXIficient
 
 `compare.sh` uses hyperfine for times when it is installed. The XMPP sessions the
 `codecs` bench reads are made by `python3 benches/xmpp/gen_sessions.py`.
+
+## Status
+
+Under heavy development. The API is not frozen, there is some deep work to optimize decoding, so API changes are likely minor.
+
+The largest piece is runtime grammar learning (currently "infer" feature for schema/grammar learning) which will allow greatly accelerated XML
+parsing. Currently we are within 5% of the speed of libxml2 for parsing unknown schemas to DOM and slower for SAX.
+
+`infer` is expected to be combined with be combined with the `xml` and `xsd` features before 1.0.
 
 ## License
 

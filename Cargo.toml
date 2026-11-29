@@ -1,10 +1,11 @@
 [package]
 name = "exi"
-version = "0.0.0"
+version = "0.0.1"
 edition = "2024"
 rust-version = "1.87"
 license = "MIT OR Apache-2.0"
 description = "W3C EXI 1.0 (libexi)"
+repository = "https://github.com/arcriley/exi"
 
 [lib]
 crate-type = ["rlib"]

@@ -147,6 +147,86 @@ fn bench_case(
     .unwrap();
 }
 
+#[cfg(feature = "extended")]
+fn learned_lines(usb: &mut Console, pool: &GlobalStrings) {
+    use exi::xml::{XmlConfig, XmlReader};
+    use exi::{Event, EventSink};
+
+    struct Count(usize);
+    impl EventSink for Count {
+        fn event(&mut self, e: &Event<'_>) -> exi::Result<()> {
+            if let Event::Attribute(_, value) = e {
+                black_box(value);
+                self.0 += 1;
+            }
+            Ok(())
+        }
+    }
+
+    let set = GrammarSet::schemaless();
+    let g = set.attach(pool).unwrap();
+    let mut xml = Vec::from(&b"<r>"[..]);
+    for _ in 0..64 {
+        xml.extend_from_slice(b"<line sku='ABC' qty='16' price='34.75'/>");
+    }
+    xml.extend_from_slice(b"</r>");
+    bench_case(usb, "lines_xml_decode", xml.len(), 0, || {
+        let mut r = XmlReader::<256>::new(
+            XmlConfig::new().limits(Limits::device()),
+            &g,
+        );
+        let mut count = Count(0);
+        let mut rest = black_box(xml.as_slice());
+        loop {
+            rest = &rest[r.feed(rest)..];
+            if rest.is_empty() {
+                r.end_input();
+            }
+            if r.visit(|e, _| count.event(e)).unwrap() == exi::Status::End {
+                break;
+            }
+        }
+        assert_eq!(count.0, 192);
+    });
+    for (coding, encode_case, decode_case) in [
+        (Coding::ByteAligned, "lines_byte_encode", "lines_byte_decode"),
+        (Coding::BitPacked, "lines_bit_encode", "lines_bit_decode"),
+    ] {
+        let opts = Options::builder().coding(coding).build().unwrap();
+        let encode = || {
+            let cfg = WriterConfig::new(opts.clone(), &g)
+                .header(Header::Bare { cookie: false })
+                .limits(Limits::device());
+            let mut w =
+                Writer::new(Vec::with_capacity(xml.len()), cfg).unwrap();
+            w.start_element("r").unwrap();
+            for _ in 0..64 {
+                w.start_element("line").unwrap();
+                w.attribute("sku", "ABC").unwrap();
+                w.attribute("qty", "16").unwrap();
+                w.attribute("price", "34.75").unwrap();
+                w.end_element().unwrap();
+            }
+            w.end_element().unwrap();
+            w.end_document().unwrap();
+            w.into_sink()
+        };
+        let wire = encode();
+        bench_case(usb, encode_case, wire.len(), 0, || {
+            black_box(encode());
+        });
+        bench_case(usb, decode_case, wire.len(), 0, || {
+            let cfg = ReaderConfig::new(&g)
+                .options(opts.clone())
+                .limits(Limits::device());
+            let mut r = Reader::<256>::new(cfg).unwrap();
+            let mut count = Count(0);
+            r.decode_all(black_box(&wire), &mut count).unwrap();
+            assert_eq!(count.0, 192);
+        });
+    }
+}
+
 fn run_suite(
     usb: &mut Console,
     cpu_mhz: u32,
@@ -163,6 +243,9 @@ fn run_suite(
         core::mem::size_of::<Reader<'_, 256>>(),
     )
     .unwrap();
+
+    #[cfg(feature = "extended")]
+    learned_lines(usb, pool);
 
     // 1. Setup: build and attach <reading> grammar to a fresh device pool.
     bench_case(usb, "reading_setup", 0, 0, || {

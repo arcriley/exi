@@ -374,8 +374,7 @@ pub trait Decoder {
 
     /// The ASCII fast path for strings: consumes up to `max` octets
     /// below 128 that come next, appends them to `out` as characters,
-    /// and returns how many. Only byte-aligned coding lays characters
-    /// out this way; the default does nothing and returns 0.
+    /// and returns how many. The default does nothing and returns 0.
     ///
     /// ```
     /// use exi::coding::{Channel, Decoder, byte_aligned::ByteDecoder};

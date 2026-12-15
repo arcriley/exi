@@ -363,18 +363,15 @@ impl<'s, 'g> Parser<'s, 'g> {
         let scopes = self.scopes.len();
         // Declarations, in order.
         for k in 0..n {
-            let AttrSpan { name: (a, b), value: vs, clean } = self.attrs[k];
-            let an = &s[a..b];
-            let prefix = if an == "xmlns" {
-                ""
-            } else if let Some(p) = an.strip_prefix("xmlns:") {
-                if !is_ncname(p) || !p.is_ascii() {
-                    return None;
-                }
-                p
-            } else {
+            let attr = self.attrs[k];
+            if !attr.declaration {
                 continue;
-            };
+            }
+            let prefix = attr.declared_prefix(s).ok()?;
+            if !prefix.is_ascii() {
+                return None;
+            }
+            let AttrSpan { value: vs, clean, .. } = attr;
             let uri = value_of(
                 &s[vs.0..vs.1],
                 clean,
@@ -423,12 +420,12 @@ impl<'s, 'g> Parser<'s, 'g> {
         let mut last: *mut RawAttr = ptr::null_mut();
         self.expanded.clear();
         for k in 0..n {
-            let AttrSpan { name: (a, b), value: vs, clean } = self.attrs[k];
-            let an = &s[a..b];
-            if an == "xmlns" || an.starts_with("xmlns:") {
+            let attr = self.attrs[k];
+            if attr.declaration {
                 continue;
             }
-            let aname = self.name(an)?;
+            let AttrSpan { name: (a, b), value: vs, clean, .. } = attr;
+            let aname = self.name(&s[a..b])?;
             let prefix = aname.prefix;
             let (uri, ns) = if prefix.is_empty() {
                 (self.no_uri, ptr::null_mut())

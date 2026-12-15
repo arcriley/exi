@@ -39,6 +39,32 @@ fn events(input: &[u8], chunk: usize) -> exi::Result<Vec<OwnedEvent>> {
     }
 }
 
+#[test]
+fn learned_attributes_follow_namespace_bindings() {
+    let xml = br#"<r xmlns:p="a"><line p:qty="1" sku="2"/>
+        <line sku="3" p:qty="4" xmlns:p="b"/><line p:qty="5"/></r>"#;
+    let parsed = events(xml, 1).unwrap();
+    let uris: Vec<_> = parsed
+        .iter()
+        .filter_map(|e| match e {
+            OwnedEvent::Attribute(n, _)
+                if n.as_name().local_name() == "qty" =>
+            {
+                Some(n.as_name().uri().to_string())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(uris, ["a", "b", "a"]);
+
+    let mut xml = String::from("<line sku='0'");
+    for i in 0..70 {
+        xml.push_str(&format!(" a{i}='1'"));
+    }
+    assert!(events(format!("{xml}/>").as_bytes(), 7).is_ok());
+    assert!(events(format!("{xml} sku='2'/>").as_bytes(), 7).is_err());
+}
+
 // Put the cut between left and right at the specified offset in the
 // input.
 fn split(left: &str, right: &str, boundary: usize) {

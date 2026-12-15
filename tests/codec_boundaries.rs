@@ -11,6 +11,30 @@ use exi::{ErrorKind, Float, Limits};
 
 include!("support/cases.rs");
 
+#[test]
+fn packed_text_across_every_split() -> exi::Result<()> {
+    let text = "1234567éabcdefghijk😀0123456789";
+    for offset in 0..8 {
+        let mut enc = BitEncoder::new(Vec::new());
+        enc.nbit(S, 0, offset)?;
+        write_chars(&mut enc, S, text)?;
+        enc.nbit(S, 17, 5)?;
+        let bytes = enc.into_sink();
+        for split in 0..=bytes.len() {
+            let mut dec = BitDecoder::split(
+                &bytes[..split],
+                &bytes[split..],
+                offset.into(),
+            );
+            let mut out = String::new();
+            read_chars(&mut dec, S, text.chars().count() as u64, &mut out)?;
+            assert_eq!(out, text);
+            assert_eq!(dec.nbit(S, 5)?, 17);
+        }
+    }
+    Ok(())
+}
+
 fn uint(value: u64, expected: &[u8], packed: bool) {
     if packed {
         let mut enc = BitEncoder::new(Vec::new());

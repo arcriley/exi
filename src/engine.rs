@@ -175,7 +175,7 @@ pub(crate) fn new_reader_session<'g>(
 #[derive(Copy, Clone, Debug)]
 pub(crate) enum FrameKind {
     /// `content` false: StartTagContent; true: ElementContent.
-    Builtin { content: bool },
+    Builtin { grammar: usize, content: bool },
     /// State `state` of type `ty`. `tag`: in the start tag, which ends
     /// at the first event that is not an attribute. `fresh`: in the
     /// first start tag (state 0, entered by SE or xsi:type and left by
@@ -364,6 +364,14 @@ pub(crate) struct TopTables {
     informed: Option<InformedTop>,
 }
 
+/// Open elements keep their index as the name table grows. Recursive
+/// occurrences of a name share the same learned productions.
+#[derive(Default)]
+struct Builtins {
+    index: Map<NameId, usize>,
+    grammars: Vec<ElementGrammar>,
+}
+
 pub(crate) struct State<'g> {
     pub schema: Option<&'g Schema>,
     #[cfg(feature = "std")]
@@ -385,7 +393,7 @@ pub(crate) struct State<'g> {
     /// only inside SC or after a fragment learns.
     builtin_top: Option<TopLevel>,
     pub top: Top,
-    elems: Map<NameId, ElementGrammar>,
+    elems: Builtins,
     pub stack: Vec<Frame>,
     /// The grammar state outside each open self-contained element,
     /// innermost last.
@@ -397,7 +405,7 @@ pub(crate) struct State<'g> {
 struct Saved {
     builtin_top: Option<TopLevel>,
     top: Top,
-    elems: Map<NameId, ElementGrammar>,
+    elems: Builtins,
     stack: Vec<Frame>,
 }
 
@@ -492,7 +500,7 @@ impl<'g> State<'g> {
             #[cfg(not(feature = "std"))]
             builtin_top: Some(top_tables.builtin),
             top: Top::Content,
-            elems: Map::with_hasher(FxBuildHasher),
+            elems: Builtins::default(),
             stack: Vec::new(),
             saved: Vec::new(),
             opts,
@@ -526,10 +534,7 @@ impl<'g> State<'g> {
         self.saved.push(Saved {
             builtin_top: core::mem::replace(&mut self.builtin_top, fresh_top),
             top: core::mem::replace(&mut self.top, Top::Content),
-            elems: core::mem::replace(
-                &mut self.elems,
-                Map::with_hasher(FxBuildHasher),
-            ),
+            elems: core::mem::take(&mut self.elems),
             stack: core::mem::take(&mut self.stack),
         });
     }
@@ -595,10 +600,8 @@ impl<'g> State<'g> {
             });
         };
         match f.kind {
-            FrameKind::Builtin { content } => {
-                let g = self.elems.get(&f.name).ok_or_else(|| {
-                    internal("open element without a grammar")
-                })?;
+            FrameKind::Builtin { grammar, content } => {
+                let g = &self.elems.grammars[grammar];
                 Ok(Table::Borrowed(if content {
                     g.content()
                 } else {
@@ -988,7 +991,11 @@ impl<'g> State<'g> {
         // Everything that can fail is checked before anything changes:
         // a new element grammar and a learned production may each need
         // one unit of budget.
-        let new_grammar = child.is_none() && !self.elems.contains_key(&id);
+        let existing = match child {
+            None => self.elems.index.get(&id).copied(),
+            Some(_) => None,
+        };
+        let new_grammar = child.is_none() && existing.is_none();
         let learns =
             t == Terminal::SeAny
                 && (self.stack.last().is_some_and(|f| {
@@ -1028,21 +1035,16 @@ impl<'g> State<'g> {
                 }
             }
             Some(f) => match &mut f.kind {
-                FrameKind::Builtin { content } => {
-                    let g = self.elems.get_mut(&f.name).ok_or_else(|| {
-                        internal("open element without a grammar")
-                    })?;
-                    if !*content {
-                        if t == Terminal::SeAny {
-                            g.learn_start_tag(
-                                Learn::SE(id),
-                                &mut self.budget,
-                            )?;
+                FrameKind::Builtin { grammar, content } => {
+                    if t == Terminal::SeAny {
+                        let g = &mut self.elems.grammars[*grammar];
+                        if *content {
+                            g.learn_content(Learn::SE(id), &mut self.budget)?;
+                        } else {
+                            g.learn_start_tag(Learn::SE(id), &mut self.budget)?;
                         }
-                        *content = true;
-                    } else if t == Terminal::SeAny {
-                        g.learn_content(Learn::SE(id), &mut self.budget)?;
                     }
+                    *content = true;
                 }
                 FrameKind::Informed { state, tag, fresh, .. } => {
                     if dev {
@@ -1074,11 +1076,14 @@ impl<'g> State<'g> {
                 }
             }
             None => {
-                if new_grammar {
+                let grammar = existing.unwrap_or_else(|| {
                     self.budget -= 1;
-                    self.elems.insert(id, ElementGrammar::new(self.keep));
-                }
-                FrameKind::Builtin { content: false }
+                    let i = self.elems.grammars.len();
+                    self.elems.grammars.push(ElementGrammar::new(self.keep));
+                    self.elems.index.insert(id, i);
+                    i
+                });
+                FrameKind::Builtin { grammar, content: false }
             }
         };
         self.stack.push(Frame { name: id, prefix, kind });
@@ -1105,11 +1110,9 @@ impl<'g> State<'g> {
             .last_mut()
             .ok_or_else(|| internal("AT outside an element"))?;
         match &mut f.kind {
-            FrameKind::Builtin { content: false } => {
+            FrameKind::Builtin { grammar, content: false } => {
                 if t == Terminal::AtAny {
-                    let g = self.elems.get_mut(&f.name).ok_or_else(|| {
-                        internal("open element without a grammar")
-                    })?;
+                    let g = &mut self.elems.grammars[*grammar];
                     let l = if id == XSI_TYPE {
                         Learn::XsiType(id)
                     } else {
@@ -1119,7 +1122,7 @@ impl<'g> State<'g> {
                 }
                 Ok(())
             }
-            FrameKind::Builtin { content: true } => {
+            FrameKind::Builtin { content: true, .. } => {
                 Err(internal("AT in element content"))
             }
             FrameKind::Informed { state, tag, fresh, .. } => {
@@ -1209,16 +1212,17 @@ impl<'g> State<'g> {
             .last_mut()
             .ok_or_else(|| internal("CH outside an element"))?;
         match &mut f.kind {
-            FrameKind::Builtin { content } => {
-                let g = self.elems.get_mut(&f.name).ok_or_else(|| {
-                    internal("open element without a grammar")
-                })?;
-                if *content {
-                    g.learn_content(Learn::CH, &mut self.budget)?;
-                } else {
-                    g.learn_start_tag(Learn::CH, &mut self.budget)?;
-                    *content = true;
+            FrameKind::Builtin { grammar, content } => {
+                // A one-part CH already names a learned production.
+                if code.len() > 1 {
+                    let g = &mut self.elems.grammars[*grammar];
+                    if *content {
+                        g.learn_content(Learn::CH, &mut self.budget)?;
+                    } else {
+                        g.learn_start_tag(Learn::CH, &mut self.budget)?;
+                    }
                 }
+                *content = true;
             }
             FrameKind::Informed { state, tag, fresh, .. } => {
                 if dev {
@@ -1240,17 +1244,16 @@ impl<'g> State<'g> {
     }
 
     /// EE: learns, pops, and returns the element that ended.
-    pub fn on_ee(&mut self) -> Result<Frame> {
+    pub fn on_ee(&mut self, code: EventCode) -> Result<Frame> {
         let f = *self
             .stack
             .last()
             .ok_or_else(|| internal("EE outside an element"))?;
-        if let FrameKind::Builtin { content: false } = f.kind {
-            let g = self
-                .elems
-                .get_mut(&f.name)
-                .ok_or_else(|| internal("open element without a grammar"))?;
-            g.learn_start_tag(Learn::EE, &mut self.budget)?;
+        if let FrameKind::Builtin { grammar, content: false } = f.kind {
+            if code.len() > 1 {
+                self.elems.grammars[grammar]
+                    .learn_start_tag(Learn::EE, &mut self.budget)?;
+            }
         }
         self.stack.pop();
         Ok(f)
@@ -1264,7 +1267,7 @@ impl<'g> State<'g> {
             _ => 0,
         };
         match self.stack.last_mut().map(|f| &mut f.kind) {
-            Some(FrameKind::Builtin { content }) => {
+            Some(FrameKind::Builtin { content, .. }) => {
                 if !*content && t != Terminal::NS {
                     *content = true;
                 }
@@ -1307,7 +1310,8 @@ mod tests {
         let name = NameId { uri: 0, local: 0 };
         let code = first.table()?.code(Terminal::SeAny).unwrap();
         first.on_se(Terminal::SeAny, code, name, None)?;
-        first.on_ee()?;
+        let ee = first.table()?.code(Terminal::EE).unwrap();
+        first.on_ee(ee)?;
         assert_eq!(
             first.table()?.code(Terminal::SE(name)),
             Some(EventCode::new(&[0]))

@@ -96,7 +96,7 @@ use crate::grammar::Grammars;
 use crate::input::InputRing;
 use crate::name::{GlobalName, Name};
 use crate::stream::{EventSource, Step};
-use crate::tables::{SessionTables, ValueRules};
+use crate::tables::{NameCache, SessionTables, ValueRules};
 use crate::value::{Value, ValueFlags};
 use crate::xml::chars::{
     is_char, is_name, is_name_char, is_name_start, is_ncname, is_space,
@@ -528,14 +528,11 @@ pub struct XmlReader<'g, const N: usize = 4096> {
     /// Scratch buffers reused across start tags.
     tag_buf: String,
     raw_attrs: Vec<AttrSpan>,
-    plain_attrs: Vec<(Span, ValSpan)>,
     resolved_attrs: Vec<(NameId, Span, ValSpan)>,
     ns_decls: Vec<(Span, Span)>,
     norm_open: Vec<String>,
-    /// Direct-mapped cache from `(uri_num, local)` to `(NameId, LocalId)`
-    /// and the most recently looked-up non-empty URI partition number.
     last_uri: u32,
-    name_cache: [Option<(u32, NameId, crate::strings::LocalId)>; 64],
+    name_cache: NameCache,
     poisoned: bool,
     events: u64,
 }
@@ -596,12 +593,11 @@ impl<'g, const N: usize> XmlReader<'g, N> {
             ev_buf: String::new(),
             tag_buf: String::new(),
             raw_attrs: Vec::new(),
-            plain_attrs: Vec::new(),
             resolved_attrs: Vec::new(),
             ns_decls: Vec::new(),
             norm_open: Vec::new(),
             last_uri: 0,
-            name_cache: [None; 64],
+            name_cache: NameCache::new(),
             poisoned: false,
             events: 0,
         }
@@ -985,6 +981,19 @@ pub(crate) struct AttrSpan {
     pub(crate) name: Span,
     pub(crate) value: Span,
     pub(crate) clean: bool,
+    pub(crate) declaration: bool,
+}
+
+impl AttrSpan {
+    pub(crate) fn declared_prefix<'a>(&self, tag: &'a str) -> Result<&'a str> {
+        let name = &tag[self.name.0..self.name.1];
+        if name == "xmlns" {
+            return Ok("");
+        }
+        name.strip_prefix("xmlns:")
+            .filter(|p| is_ncname(p))
+            .ok_or_else(|| xml_err("a namespace prefix that is not an NCName"))
+    }
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -1072,28 +1081,15 @@ fn lookup_uri_id(
 #[inline]
 fn lookup_name_id(
     tables: &mut SessionTables<'_>,
-    name_cache: &mut [Option<(u32, NameId, crate::strings::LocalId)>; 64],
-    u: u32,
+    cache: &mut NameCache,
+    owner: Option<NameId>,
+    uri: u32,
     local: &str,
 ) -> Result<NameId> {
-    let slot = name_cache_slot(u, local.as_bytes());
-    if let Some((_, cid, _)) = name_cache[slot].filter(|&(cu, _, clid)| {
-        cu == u && tables.local_str_by_id(clid) == local
-    }) {
-        return Ok(cid);
+    match cache.find(tables, owner, uri, local) {
+        Some(id) => Ok(id),
+        None => Ok(NameId { uri, local: tables.add_local(uri, local)? }),
     }
-    let l = match tables
-        .global_strings_local(local)
-        .and_then(|id| tables.find_local(u, id))
-    {
-        Some(l) => l,
-        None => tables.add_local(u, local)?,
-    };
-    let nid = NameId { uri: u, local: l };
-    if let Some(lid) = tables.local(u, l) {
-        name_cache[slot] = Some((u, nid, lid));
-    }
-    Ok(nid)
 }
 
 struct Open {
@@ -1307,7 +1303,9 @@ impl<'a> Cur<'a> {
             }
             // Ordinary attributes are checked once, by expanded name.
             let spelling = &self.s.as_bytes()[attr.0..attr.1];
-            if spelling.starts_with(b"xmlns")
+            let declaration =
+                spelling == b"xmlns" || spelling.starts_with(b"xmlns:");
+            if declaration
                 && attrs.iter().any(|a| {
                     &self.s.as_bytes()[a.name.0..a.name.1] == spelling
                 })
@@ -1319,6 +1317,7 @@ impl<'a> Cur<'a> {
                 name: attr,
                 value: (start, start + end),
                 clean,
+                declaration,
             });
             self.i = start + end + 1;
         }
@@ -1573,17 +1572,6 @@ fn lookup_ns<'a, S: AsRef<str>>(
     }
 }
 
-#[inline]
-fn name_cache_slot(uri: u32, b: &[u8]) -> usize {
-    let len = b.len();
-    let mut h = uri.wrapping_mul(0x9E37_79B9) ^ (len as u32);
-    if len > 0 {
-        h = h.wrapping_mul(0x517C_C1B7) ^ (b[0] as u32);
-        h = h.wrapping_mul(0x517C_C1B7) ^ (b[len - 1] as u32);
-        h = h.wrapping_mul(0x517C_C1B7) ^ (b[len >> 1] as u32);
-    }
-    ((h ^ (h >> 16)) as usize) & 63
-}
 
 /// Splits a name already validated by `Cur::name_span` (or `is_name`) into
 /// `(prefix, local)`.
@@ -2451,6 +2439,7 @@ impl<'g, const N: usize> XmlReader<'g, N> {
                     name: (a, b),
                     value: (b, self.tag_buf.len()),
                     clean: false,
+                    declaration: d.name == "xmlns" || d.name.starts_with("xmlns:"),
                 });
             }
             self.tag_buf.as_str()
@@ -2459,34 +2448,34 @@ impl<'g, const N: usize> XmlReader<'g, N> {
         let max = limits.get_max_value_chars();
         let ns_mark = self.ns.len();
         self.ns_decls.clear();
-        self.plain_attrs.clear();
-        for &AttrSpan { name: ns, value: vs, clean } in &self.raw_attrs {
+        let mut value = |attr: &AttrSpan, buf: &mut String| {
+            let AttrSpan { name: ns, value: vs, clean, .. } = *attr;
             let name_str = &tag[ns.0..ns.1];
             let raw = &tag[vs.0..vs.1];
             let (val_span, value) =
                 if clean && defs.is_empty() && self.ents.is_empty() {
                     (ValSpan::Text(vs.0, vs.1), raw)
                 } else {
-                    let a = self.ev_buf.len();
+                    let a = buf.len();
                     normalize_into(
                         &self.dtd,
                         &limits,
                         &mut self.expanded,
                         raw,
-                        &mut self.ev_buf,
+                        buf,
                         &mut self.norm_open,
                     )
                     .map_err(|e| e.at(pos))?;
                     if defs.iter().any(|d| !d.cdata && d.name == name_str) {
-                        let collapsed = self.ev_buf[a..]
+                        let collapsed = buf[a..]
                             .split(' ')
                             .filter(|x| !x.is_empty())
                             .collect::<Vec<_>>()
                             .join(" ");
-                        self.ev_buf.truncate(a);
-                        self.ev_buf.push_str(&collapsed);
+                        buf.truncate(a);
+                        buf.push_str(&collapsed);
                     }
-                    (ValSpan::Ev(a, self.ev_buf.len()), &self.ev_buf[a..])
+                    (ValSpan::Ev(a, buf.len()), &buf[a..])
                 };
             if value.len() as u64 > max && value.chars().count() as u64 > max {
                 return Err(limit(
@@ -2494,60 +2483,53 @@ impl<'g, const N: usize> XmlReader<'g, N> {
                 )
                 .at(pos));
             }
-            if name_str == "xmlns" || name_str.starts_with("xmlns:") {
-                let p = if name_str.len() == 5 { "" } else { &name_str[6..] };
-                if name_str != "xmlns" && !is_ncname(p) {
-                    return Err(xml_err(
-                        "a namespace prefix that is not an NCName",
-                    )
-                    .at(pos));
-                }
-                if p == "xmlns" {
-                    return Err(xml_err(
-                        "the xmlns prefix cannot be declared",
-                    )
-                    .at(pos));
-                }
-                let u_span = match val_span {
-                    ValSpan::Ev(a, b) => (a, b),
-                    ValSpan::Text(a, b) => {
-                        let s = self.ev_buf.len();
-                        self.ev_buf.push_str(&self.text[a..b]);
-                        (s, self.ev_buf.len())
-                    }
-                };
-                let v = &self.ev_buf[u_span.0..u_span.1];
-                if v == XMLNS_NS {
-                    return Err(xml_err(
-                        "the xmlns namespace cannot be bound",
-                    )
-                    .at(pos));
-                }
-                if (p == "xml") != (v == XML_NS) {
-                    return Err(xml_err(
-                        "the xml prefix and its namespace go only with each other",
-                    )
-                    .at(pos));
-                }
-                if !p.is_empty() && v.is_empty() {
-                    return Err(xml_err(
-                        "a prefix cannot be bound to the empty URI",
-                    )
-                    .at(pos));
-                }
-                let p_span = if p.is_empty() {
-                    (0, 0)
-                } else {
-                    let ps = self.ev_buf.len();
-                    self.ev_buf.push_str(p);
-                    (ps, self.ev_buf.len())
-                };
-                self.ns_decls.push((p_span, u_span));
-            } else {
-                self.plain_attrs.push((ns, val_span));
+            Ok(val_span)
+        };
+        // Declarations bind earlier attributes on the same tag.
+        for attr in self.raw_attrs.iter().filter(|a| a.declaration) {
+            let p = attr.declared_prefix(tag).map_err(|e| e.at(pos))?;
+            if p == "xmlns" {
+                return Err(
+                    xml_err("the xmlns prefix cannot be declared").at(pos)
+                );
             }
+            let u_span = match value(attr, &mut self.ev_buf)? {
+                ValSpan::Ev(a, b) => (a, b),
+                ValSpan::Text(a, b) => {
+                    let s = self.ev_buf.len();
+                    self.ev_buf.push_str(&self.text[a..b]);
+                    (s, self.ev_buf.len())
+                }
+            };
+            let v = &self.ev_buf[u_span.0..u_span.1];
+            if v == XMLNS_NS {
+                return Err(
+                    xml_err("the xmlns namespace cannot be bound").at(pos)
+                );
+            }
+            if (p == "xml") != (v == XML_NS) {
+                return Err(xml_err(
+                    "the xml prefix and its namespace go only with each other",
+                )
+                .at(pos));
+            }
+            if !p.is_empty() && v.is_empty() {
+                return Err(xml_err(
+                    "a prefix cannot be bound to the empty URI",
+                )
+                .at(pos));
+            }
+            let p_span = if p.is_empty() {
+                (0, 0)
+            } else {
+                let ps = self.ev_buf.len();
+                self.ev_buf.push_str(p);
+                (ps, self.ev_buf.len())
+            };
+            self.ns_decls.push((p_span, u_span));
         }
-        if self.plain_attrs.len() as u32 > limits.get_max_attributes() {
+        let count = self.raw_attrs.len() - self.ns_decls.len();
+        if count as u32 > limits.get_max_attributes() {
             return Err(limit("more attributes than max_attributes").at(pos));
         }
         for &(ps, us) in &self.ns_decls {
@@ -2572,14 +2554,19 @@ impl<'g, const N: usize> XmlReader<'g, N> {
         let id = lookup_name_id(
             &mut self.tables,
             &mut self.name_cache,
+            None,
             u,
             elocal_str,
         )
         .map_err(|e| e.at(pos))?;
 
         self.resolved_attrs.clear();
-        for idx in 0..self.plain_attrs.len() {
-            let (ns, vs) = self.plain_attrs[idx];
+        // A clear bit proves this ID is new. Verify hits across URI
+        // partitions and local IDs that share a bit.
+        let mut seen = 0u64;
+        for attr in self.raw_attrs.iter().filter(|a| !a.declaration) {
+            let ns = attr.name;
+            let vs = value(attr, &mut self.ev_buf)?;
             let (p, l) =
                 split_qname(&tag[ns.0..ns.1]).map_err(|e| e.at(pos))?;
             let (p_span, au) = if p.is_empty() {
@@ -2595,15 +2582,27 @@ impl<'g, const N: usize> XmlReader<'g, N> {
                         .map_err(|e| e.at(pos))?;
                 (p_span, au)
             };
-            let aid =
-                lookup_name_id(&mut self.tables, &mut self.name_cache, au, l)
-                    .map_err(|e| e.at(pos))?;
-            if self.resolved_attrs.iter().any(|&(other, _, _)| other == aid) {
+            let aid = lookup_name_id(
+                &mut self.tables,
+                &mut self.name_cache,
+                Some(id),
+                au,
+                l,
+            )
+            .map_err(|e| e.at(pos))?;
+            let bit = 1u64 << (aid.local & 63);
+            if seen & bit != 0
+                && self
+                    .resolved_attrs
+                    .iter()
+                    .any(|&(other, _, _)| other == aid)
+            {
                 return Err(xml_err(
                     "two attributes with the same expanded name",
                 )
                 .at(pos));
             }
+            seen |= bit;
             self.resolved_attrs.push((aid, p_span, vs));
         }
 

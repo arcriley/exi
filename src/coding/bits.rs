@@ -289,6 +289,37 @@ impl Decoder for BitDecoder<'_> {
         }
         Ok(v as u32)
     }
+    fn take_ascii(
+        &mut self,
+        _ch: Channel,
+        max: usize,
+        out: &mut alloc::string::String,
+    ) -> usize {
+        let mut taken = 0;
+        while max - taken >= 7 {
+            // Eight contiguous octets hold seven complete characters
+            // at every bit offset. The scalar path handles split input.
+            let i = (self.bit / 8) as usize;
+            let tail = if i < self.first.len() {
+                &self.first[i..]
+            } else {
+                let Some(s) = self.second.get(i - self.first.len()..) else {
+                    break;
+                };
+                s
+            };
+            let Some(chunk) = tail.first_chunk() else { break };
+            let word = u64::from_be_bytes(*chunk) << (self.bit % 8);
+            if word & 0x8080_8080_8080_8000 != 0 {
+                break;
+            }
+            let bytes = word.to_be_bytes();
+            out.push_str(core::str::from_utf8(&bytes[..7]).expect("ASCII"));
+            self.bit += 56;
+            taken += 7;
+        }
+        taken
+    }
     fn octets(&mut self, _ch: Channel, out: &mut [u8]) -> Result<()> {
         if self.bit + 8 * out.len() as u64 > self.len_bits() {
             return Err(Error::new(

@@ -106,7 +106,7 @@ use crate::header::{Header, write_header};
 use crate::name::{Name, OwnedName};
 use crate::reader::Sequence;
 use crate::stream::EventSink;
-use crate::tables::SessionTables;
+use crate::tables::{NameCache, SessionTables};
 use crate::value::{OwnedValue, Value};
 use crate::{Coding, ErrorKind, Limits, NameId, Options, Preserve, Result};
 
@@ -777,6 +777,7 @@ pub struct Writer<'g, S: Sink> {
     cfg: WriterConfig<'g>,
     st: State<'g>,
     tables: SessionTables<'g>,
+    name_cache: NameCache<16>,
     /// The header has been written.
     started: bool,
     poisoned: bool,
@@ -944,6 +945,7 @@ impl<'g, S: Sink> Writer<'g, S> {
             cfg,
             st,
             tables,
+            name_cache: NameCache::new(),
             started: false,
             poisoned: false,
             pending: None,
@@ -1142,6 +1144,7 @@ impl<'g, S: Sink> Writer<'g, S> {
             self.cfg.limits,
         );
         self.tables = tables;
+        self.name_cache = NameCache::new();
         self.st = st;
         self.started = false;
         self.poisoned = false;
@@ -1372,7 +1375,7 @@ impl<'g, S: Sink> Writer<'g, S> {
     /// The production for a name: SE or AT with the name, then its URI,
     /// then any name.
     fn match_name(
-        &self,
+        &mut self,
         uri: &str,
         local: &str,
         se: bool,
@@ -1384,14 +1387,19 @@ impl<'g, S: Sink> Writer<'g, S> {
             .schema
             .and_then(|_| self.cfg.grammars.set().name_id(uri, local));
         #[cfg(not(feature = "std"))]
-        let id = None;
-        if let Some(id) = id.or_else(|| self.tables.find_name(uri, local)) {
+        let id: Option<NameId> = None;
+        let u = id.map(|n| n.uri).or_else(|| self.tables.find_uri_str(uri));
+        if let Some(id) = id.or_else(|| {
+            let owner =
+                if se { None } else { self.st.stack.last().map(|f| f.name) };
+            self.name_cache.find(&self.tables, owner, u?, local)
+        }) {
             let t = if se { Terminal::SE(id) } else { Terminal::AT(id) };
             if let Some(c) = table.matched(t) {
                 return Ok(Some((t, c)));
             }
         }
-        if let Some(u) = self.tables.find_uri_str(uri) {
+        if let Some(u) = u {
             let t = if se { Terminal::SeUri(u) } else { Terminal::AtUri(u) };
             if let Some(c) = table.matched(t) {
                 return Ok(Some((t, c)));
@@ -1905,7 +1913,7 @@ impl<'g, S: Sink> Writer<'g, S> {
                 })?;
                 self.deviated(DeviationKind::EarlyEnd, code.code, None);
                 self.write_code(code)?;
-                self.st.on_ee()?;
+                self.st.on_ee(code.code)?;
                 if self.st.stack.is_empty() && self.st.in_sc() {
                     // The self-contained element ended: its fragment's
                     // ED, then back outside.
@@ -1915,6 +1923,7 @@ impl<'g, S: Sink> Writer<'g, S> {
                     self.write_code(ed)?;
                     self.enc.align()?;
                     self.tables.end_self_contained()?;
+                    self.name_cache = NameCache::new();
                     self.st.end_sc()?;
                 }
                 let depth = self.st.depth();
@@ -1963,6 +1972,7 @@ impl<'g, S: Sink> Writer<'g, S> {
                 // tables and grammars.
                 self.enc.align()?;
                 self.tables.begin_self_contained();
+                self.name_cache = NameCache::new();
                 self.st.begin_sc();
                 self.body(&Event::StartElement(name.as_name()))
             }

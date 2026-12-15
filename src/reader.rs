@@ -1677,7 +1677,7 @@ impl<'g, const N: usize> Reader<'g, N> {
                 Out::CH(value(&sess.tables, dec, str_buf))
             }
             Terminal::EE => {
-                let f = sess.st.on_ee()?;
+                let f = sess.st.on_ee(code)?;
                 if sess.st.in_sc() && sess.st.stack.is_empty() {
                     self.sc_ed = true;
                 }

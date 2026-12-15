@@ -209,7 +209,7 @@ impl Decoder for BodyDecoder<'_> {
         match self {
             BodyDecoder::Byte(d) => d.take_ascii(ch, max, out),
             #[cfg(feature = "bit-packed")]
-            BodyDecoder::Bit(_) => 0,
+            BodyDecoder::Bit(d) => d.take_ascii(ch, max, out),
         }
     }
 }

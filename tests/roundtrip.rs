@@ -77,6 +77,28 @@ fn byte() -> exi::OptionsBuilder {
 }
 
 #[test]
+fn learned_names_survive_growth_and_recursion() {
+    let mut xml = String::from("<root>");
+    for _ in 0..2 {
+        for i in 0..96 {
+            xml.push_str(&format!(
+                r#"<line price="1" qty="2" sku="3"><n{i}/><line sku="4">x</line></line>"#
+            ));
+        }
+    }
+    xml.push_str("</root>");
+    for chunk in [3, 4096] {
+        let (_, back) = xml_exi_xml(
+            &xml,
+            byte().build().unwrap(),
+            PrefixPolicy::Generate,
+            chunk,
+        );
+        assert_eq!(back, xml);
+    }
+}
+
+#[test]
 fn plain_document() {
     let xml = r#"<doc><p class="x">one</p><p class="x">two &amp; three</p><empty/></doc>"#;
     for chunk in [1, 2, 7, 1000] {

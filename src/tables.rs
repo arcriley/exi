@@ -764,7 +764,7 @@ impl<'a> SessionTables<'a> {
             n,
         )
     }
-    #[cfg(any(feature = "xml", test))]
+    #[cfg(test)]
     pub fn local(&self, uri: u32, n: u32) -> Option<LocalId> {
         self.local_at(false, uri, n)
     }
@@ -779,10 +779,6 @@ impl<'a> SessionTables<'a> {
     }
     pub fn local_str(&self, uri: u32, n: u32) -> Option<&str> {
         self.local_str_at(false, uri, n)
-    }
-    #[cfg(feature = "xml")]
-    pub(crate) fn local_str_by_id(&self, id: LocalId) -> &str {
-        self.global().locals().resolve(id)
     }
     pub(crate) fn resolve_name_at(
         &self,
@@ -1175,6 +1171,62 @@ fn find<K: Kind>(
         .or_else(|| initial.and_then(|m| m.get(&id).copied()))
 }
 
+/// The XML reader and EXI writer learn names in the same way. Attribute
+/// lookups are grouped by element, independent of attribute order.
+/// The EXI reader must allow duplicate literals and uses wire IDs
+/// directly.
+pub(crate) struct NameCache<const N: usize = 64>([(u64, NameId); N]);
+
+impl<const N: usize> NameCache<N> {
+    pub(crate) fn new() -> Self {
+        const { assert!(N >= 2 && N.is_power_of_two()) };
+        Self([(0, NameId { uri: 0, local: 0 }); N])
+    }
+
+    #[inline]
+    pub(crate) fn find(
+        &mut self,
+        tables: &SessionTables<'_>,
+        owner: Option<NameId>,
+        uri: u32,
+        local: &str,
+    ) -> Option<NameId> {
+        let bytes = local.as_bytes();
+        // Zero padding is unambiguous for XML. Check longer names and
+        // arbitrary writer input ending in NUL against the session.
+        let key = if bytes.len() <= 8 && bytes.last() != Some(&0) {
+            let mut word = [0; 8];
+            word[..bytes.len()].copy_from_slice(bytes);
+            u64::from_le_bytes(word)
+        } else {
+            0
+        };
+        let group = owner.map_or(0, |id| id.local.wrapping_add(1));
+        let hash = if key == 0 {
+            crate::strings::hash::xorshift32(bytes)
+        } else {
+            key as u32 ^ (key >> 32) as u32
+        };
+        let hash = hash
+            ^ group.rotate_left(13)
+            ^ uri.rotate_left(7)
+            ^ (bytes.len() as u32).rotate_left(16);
+        let slot =
+            (hash.wrapping_mul(0x9e37_79b9) >> (32 - N.ilog2())) as usize;
+        let (cached, id) = self.0[slot];
+        if id.uri == uri
+            && cached == key
+            && (key != 0 || tables.local_str(uri, id.local) == Some(local))
+        {
+            return Some(id);
+        }
+        let lid = tables.global_strings_local(local)?;
+        let id = NameId { uri, local: tables.find_local(uri, lid)? };
+        self.0[slot] = (key, id);
+        Some(id)
+    }
+}
+
 impl SessionTables<'_> {
     /// The text of a value this session's tables hold.
     pub(crate) fn global_value_text(&self, id: ValueId) -> &str {
@@ -1323,6 +1375,33 @@ impl SessionTables<'_> {
 mod tests {
     use super::*;
     use crate::strings::GlobalConfig;
+
+    #[test]
+    fn cached_names_survive_collisions() -> Result<()> {
+        let global = GlobalStrings::new(GlobalConfig::device())?;
+        let entries = InitialEntries::schemaless();
+        let initial = entries.attach(&global)?;
+        let mut tables = SessionTables::new(
+            &initial,
+            ValueRules::unbounded(),
+            &Limits::device(),
+        );
+        let mut cache = NameCache::<2>::new();
+        let names = ["a", "abcdefgh", "abcdefghi", "abcdefghj", "界", "qty"];
+        for local in names {
+            tables.add_local(0, local)?;
+        }
+        for _ in 0..2 {
+            for (i, local) in names.iter().enumerate() {
+                let id = NameId { uri: 0, local: i as u32 };
+                for _ in 0..2 {
+                    assert_eq!(cache.find(&tables, None, 0, local), Some(id));
+                }
+                assert_eq!(cache.find(&tables, None, 1, local), None);
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn uri_partitions_are_created_only_when_extended() -> Result<()> {

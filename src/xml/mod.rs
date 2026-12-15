@@ -23,5 +23,5 @@ pub(crate) mod scan;
 pub mod reader;
 pub mod writer;
 
-pub use reader::{EntityPolicy, XmlConfig, XmlReader};
+pub use reader::{EntityPolicy, StartTag, XmlConfig, XmlReader};
 pub use writer::{PrefixPolicy, XmlWriter, XmlWriterConfig};

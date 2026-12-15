@@ -351,10 +351,12 @@ pub fn transcode<S: EventSource + ?Sized, K: EventSink + ?Sized>(
     sink: &mut K,
 ) -> Result<Status> {
     loop {
-        match src.next()? {
-            Step::Event(ev, _) => sink.event(&ev)?,
-            Step::NeedInput => return Ok(Status::NeedInput),
-            Step::End => return Ok(Status::End),
+        // Borrow in place. Unwrapping first can copy the entire event twice.
+        match src.next() {
+            Ok(Step::Event(ref ev, _)) => sink.event(ev)?,
+            Ok(Step::NeedInput) => return Ok(Status::NeedInput),
+            Ok(Step::End) => return Ok(Status::End),
+            Err(e) => return Err(e),
         }
     }
 }

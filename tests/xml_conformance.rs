@@ -106,6 +106,8 @@ cases!(rejects;
     wrong_end("<a></b>"), second_root("<a/><b/>"),
     preceding_text("outside<a/>"), following_text("<a/>outside"),
     repeated_attr("<a n='1' n='2'/>"),
+    repeated_ns("<a xmlns:p='u' xmlns:p='v'/>"),
+    empty_ns_prefix("<a xmlns:='u'/>"),
     expanded_attr("<a xmlns:p='u' xmlns:q='u' p:n='1' q:n='2'/>"),
     attr_markup("<a n='<'/>"), text_cdata_close("<a>]]></a>"),
     comment_dash("<a><!--a--b--></a>"), misplaced_decl(" <?xml version='1.0'?><a/>"),
@@ -166,3 +168,237 @@ cases!(utf16;
     little_lone_low(true, &[0xde00], false), big_lone_low(false, &[0xde00], false),
     little_double_high(true, &[0xd83d,0xd83d], false), big_double_high(false, &[0xd83d,0xd83d], false),
 );
+
+#[test]
+fn quoted_tags_and_unicode_text_across_refills() {
+    let value = "界>'".repeat(1500);
+    let xml =
+        format!("<root><a x=\"{value}\" y='&quot;>'>é]]]界]>β</a></root>");
+    let expected = events(xml.as_bytes(), 4096).unwrap();
+    assert!(expected.contains(&OwnedEvent::Attribute(
+        exi::OwnedName::new("", "x"),
+        OwnedValue::Str(value.into()),
+    )));
+    assert!(expected.contains(&OwnedEvent::Characters(OwnedValue::Str(
+        "é]]]界]>β".into()
+    ),)));
+    for chunk in [1, 2, 7, 16, 63, 4095] {
+        assert_eq!(events(xml.as_bytes(), chunk).unwrap(), expected);
+    }
+}
+
+#[test]
+fn element_visitor_routes_stream_children() {
+    let bytes = br#"<!DOCTYPE stream [<!ATTLIST p:message version CDATA "v1">]><stream><p:message to="a&amp;b" xmlns:p="urn:c"><nested><p:message/></nested></p:message><iq/></stream>"#;
+    let strings = GlobalStrings::new(GlobalConfig::new()).unwrap();
+    let set = GrammarSet::schemaless();
+    let g = set.attach(&strings).unwrap();
+    for chunk in [1, 7, 64] {
+        let mut r = XmlReader::<64>::new(XmlConfig::new(), &g);
+        let mut seen = Vec::new();
+        for part in bytes.chunks(chunk) {
+            assert_eq!(r.feed(part), part.len());
+            let status = r
+                .visit_elements(2, |name, tag| {
+                    seen.push((
+                        name.uri().to_string(),
+                        name.local_name().to_string(),
+                        tag.is_some(),
+                    ));
+                    if let Some(t) = tag {
+                        if name.is("urn:c", "message") {
+                            assert_eq!(
+                                t.namespaces().next().unwrap().prefix,
+                                "p"
+                            );
+                            let attrs: Vec<_> = t
+                                .attributes()
+                                .map(|(n, v)| (n.local_name(), v))
+                                .collect();
+                            assert_eq!(
+                                attrs,
+                                [("to", "a&b"), ("version", "v1")]
+                            );
+                        } else {
+                            assert_eq!(t.attributes().count(), 0);
+                        }
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(status, exi::Status::NeedInput);
+        }
+        r.end_input();
+        assert_eq!(
+            r.visit_elements(2, |_, _| panic!()).unwrap(),
+            exi::Status::End
+        );
+        assert_eq!(
+            seen,
+            [
+                ("urn:c".into(), "message".into(), true),
+                ("urn:c".into(), "message".into(), false),
+                ("".into(), "iq".into(), true),
+                ("".into(), "iq".into(), false)
+            ]
+        );
+    }
+}
+
+#[test]
+fn whole_document_visits_borrow_values_and_keep_validating() {
+    let strings = GlobalStrings::new(GlobalConfig::new()).unwrap();
+    let set = GrammarSet::schemaless();
+    let g = set.attach(&strings).unwrap();
+    let xml = b"<stream><message to='juliet'/><iq><bad></iq></stream>";
+    let mut boundaries = 0;
+    let err = XmlReader::<64>::visit_document(XmlConfig::new(), &g, xml, 2, |name, tag| {
+        boundaries += 1;
+        if name.is("", "message") {
+            if let Some(t) = tag {
+                let (_, to) = t.attributes().next().unwrap();
+                assert_eq!(to, "juliet");
+                assert_eq!(to.as_ptr(), xml[21..].as_ptr());
+            }
+        }
+        Ok(())
+    }).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Xml);
+    assert_eq!(boundaries, 3);
+}
+
+#[test]
+fn whole_document_visits_utf16() {
+    let strings = GlobalStrings::new(GlobalConfig::new()).unwrap();
+    let set = GrammarSet::schemaless();
+    let g = set.attach(&strings).unwrap();
+    let mut xml = vec![0xff, 0xfe];
+    for unit in "<r a='é\r\n界'/>".encode_utf16() {
+        xml.extend(unit.to_le_bytes());
+    }
+    let mut n = 0;
+    XmlReader::<64>::visit_document(XmlConfig::new(), &g, &xml, 1, |_, tag| {
+        if let Some(t) = tag {
+            assert_eq!(t.attributes().next().unwrap().1, "é 界");
+        }
+        n += 1;
+        Ok(())
+    }).unwrap();
+    assert_eq!(n, 2);
+}
+
+#[test]
+fn visit_and_next_agree_across_refills() -> exi::Result<()> {
+    let xml = br#"<!DOCTYPE r [
+        <!ENTITY e "<p:c p:x='&amp;' xmlns:p='urn:c'/>">
+        <!ATTLIST p:c n NMTOKENS " one  two ">
+    ]><r a="1" xmlns="urn:r">before&e;after<!--c--><?pi d?><p:c xmlns:p="urn:c"/></r>"#;
+    let strings = GlobalStrings::new(GlobalConfig::new())?;
+    let set = GrammarSet::schemaless();
+    let g = set.attach(&strings)?;
+    let cfg = XmlConfig::new().report_doctype(true);
+    for chunk in [1, 7, 64] {
+        let mut pull = XmlReader::<64>::new(cfg.clone(), &g);
+        let mut push = XmlReader::<64>::new(cfg.clone(), &g);
+        let mut expected = Vec::new();
+        let mut seen = Vec::new();
+        for part in xml.chunks(chunk).chain([&[][..]]) {
+            assert_eq!(pull.feed(part), part.len());
+            assert_eq!(push.feed(part), part.len());
+            if part.is_empty() {
+                pull.end_input();
+                push.end_input();
+            }
+            let stop = loop {
+                match pull.next()? {
+                    Step::Event(ev, meta) => {
+                        expected.push((ev.to_owned(), meta))
+                    }
+                    Step::NeedInput => break exi::Status::NeedInput,
+                    Step::End => break exi::Status::End,
+                }
+            };
+            let status = push.visit(|ev, meta| {
+                seen.push((ev.to_owned(), *meta));
+                Ok(())
+            })?;
+            assert_eq!(status, stop);
+            assert_eq!(seen, expected);
+            assert_eq!(pull.position(), push.position());
+        }
+        assert_eq!(seen.iter().filter(|(e, _)| matches!(e,
+            OwnedEvent::Attribute(n, OwnedValue::Str(v)) if n.as_name().is("", "n") && v.as_ref() == "one two"
+        )).count(), 2);
+    }
+    Ok(())
+}
+
+#[test]
+fn resume_visit_after_pulling_part_of_an_empty_tag() -> exi::Result<()> {
+    let xml = br#"<p:r a="1" p:b="2" xmlns:p="urn:r"/>"#;
+    let expected = events(xml, 64)?;
+    let strings = GlobalStrings::new(GlobalConfig::new())?;
+    let set = GrammarSet::schemaless();
+    let g = set.attach(&strings)?;
+    for cut in 0..=expected.len() {
+        let mut reader = XmlReader::<64>::new(XmlConfig::new(), &g);
+        reader.feed(xml);
+        reader.end_input();
+        let mut got = Vec::new();
+        for _ in 0..cut {
+            let Step::Event(ev, _) = reader.next()? else { panic!() };
+            got.push(ev.to_owned());
+        }
+        let status = reader.visit(|ev, _| {
+            got.push(ev.to_owned());
+            Ok(())
+        })?;
+        assert_eq!(status, exi::Status::End);
+        assert_eq!(got, expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn visit_stops_at_callback_error() -> exi::Result<()> {
+    let strings = GlobalStrings::new(GlobalConfig::new())?;
+    let set = GrammarSet::schemaless();
+    let g = set.attach(&strings)?;
+    let mut reader = XmlReader::<64>::new(XmlConfig::new(), &g);
+    reader.feed(b"<r a='1' b='2'/>");
+    reader.end_input();
+    let error = reader
+        .visit(|event, _| {
+            if let exi::Event::Attribute(..) = event {
+                return Err(exi::Error::new(ErrorKind::Arg, "stop"));
+            }
+            Ok(())
+        })
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Arg);
+    assert_eq!(reader.next().unwrap_err().kind(), ErrorKind::State);
+    Ok(())
+}
+
+#[test]
+fn tag_positions_and_line_ends() -> exi::Result<()> {
+    let strings = GlobalStrings::new(GlobalConfig::new())?;
+    let set = GrammarSet::schemaless();
+    let g = set.attach(&strings)?;
+    let mut reader = XmlReader::<64>::new(XmlConfig::new(), &g);
+    let xml = "<r>abc界é\r\n猫<p:t a='x' xmlns:p='u'/></r>";
+    reader.feed(xml.as_bytes());
+    reader.end_input();
+    let mut seen = Vec::new();
+    reader.visit(|_, meta| {
+        let p = meta.position;
+        seen.push((meta.depth, p.line, p.column, p.event));
+        Ok(())
+    })?;
+    assert_eq!(
+        &seen[3..7],
+        &[(2, 2, 2, 3), (2, 2, 2, 3), (2, 2, 2, 3), (1, 2, 2, 3)]
+    );
+    assert_eq!(seen[7], (0, 2, 26, 7));
+    Ok(())
+}

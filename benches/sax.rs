@@ -9,7 +9,8 @@
 // communicating that changes are made under these same conditions.
 //! Event-parsing speed of libexi's Layer 1 `XmlReader` against system
 //! `expat` (namespace-aware) and `libxml2` (SAX2), all feeding handlers that
-//! only count what they see. No tree is built.
+//! only count what they see. No tree is built. `libexi` uses transcode,
+//! `visit` uses XmlReader::visit with the same counter.
 //!
 //!     cargo bench --bench sax --features std,xml
 //!     cargo bench --bench sax --features std,xml -- --quick
@@ -294,7 +295,7 @@ impl LibXml2 {
 // Harness
 // ---------------------------------------------------------------------------
 
-fn exi_run(g: &exi::grammar::Grammars<'_>, xml: &[u8]) -> Counts {
+fn exi_run<const VISIT: bool>(g: &exi::grammar::Grammars<'_>, xml: &[u8]) -> Counts {
     let mut r: XmlReader = XmlReader::new(
         XmlConfig::new().report_comments(false).report_pis(false),
         g,
@@ -306,7 +307,12 @@ fn exi_run(g: &exi::grammar::Grammars<'_>, xml: &[u8]) -> Counts {
         if rest.is_empty() {
             r.end_input();
         }
-        if exi::transcode(&mut r, &mut c).unwrap() == Status::End {
+        let status = if VISIT {
+            r.visit(|ev, _| c.event(ev))
+        } else {
+            exi::transcode(&mut r, &mut c)
+        };
+        if status.unwrap() == Status::End {
             return c;
         }
     }
@@ -403,7 +409,10 @@ fn main() {
     println!("{:12} {:10} {:>11} {:>10} {:>7}", "Document", "Parser", "Median", "Speed", "Spread");
     for (name, xml) in &corpus(&files, quick) {
         type Run<'a> = Box<dyn Fn() -> Counts + 'a>;
-        let mut parsers: Vec<(&str, Run)> = vec![("libexi", Box::new(|| exi_run(&g, xml)))];
+        let mut parsers: Vec<(&str, Run)> = vec![
+            ("libexi", Box::new(|| exi_run::<false>(&g, xml))),
+            ("visit", Box::new(|| exi_run::<true>(&g, xml))),
+        ];
         if let Some(e) = &expat {
             parsers.push(("expat", Box::new(move || e.run(xml))));
         }

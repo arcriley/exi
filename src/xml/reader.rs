@@ -85,8 +85,8 @@
 //! `column` (1-based, columns in characters) of the token that failed.
 //! After any error the reader is poisoned.
 
+use alloc::borrow::Cow;
 use alloc::boxed::Box;
-use alloc::collections::VecDeque;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -101,6 +101,7 @@ use crate::value::{Value, ValueFlags};
 use crate::xml::chars::{
     is_char, is_name, is_name_char, is_name_start, is_ncname, is_space,
 };
+use crate::xml::scan;
 use crate::{Error, ErrorKind, Limits, NameId, Result};
 
 /// How entity references are treated (module documentation).
@@ -487,10 +488,9 @@ pub struct XmlReader<'g, const N: usize = 4096> {
     cfg: XmlConfig,
     tables: SessionTables<'g>,
     enc: Enc,
-    bom16: bool,
     /// Decoded characters, line ends normalized, from `cur` on not yet
     /// parsed.
-    text: String,
+    text: Cow<'g, str>,
     cur: usize,
     line: u32,
     col: u32,
@@ -517,11 +517,17 @@ pub struct XmlReader<'g, const N: usize = 4096> {
     chars_ready: bool,
     /// `]` characters just before the current point of a text run.
     brackets: u8,
-    /// String arena for queued events, cleared when `queue` empties.
+    /// Next offset from the opening angle bracket and active quote on refill.
+    partial_tag: Option<(usize, u8)>,
+    /// One token may deliver a whole tag. Its spans live until the next token.
+    pending: XEv,
+    meta: EventMeta,
+    /// Zero for the start element, then declarations, then attributes.
+    field: usize,
     ev_buf: String,
     /// Scratch buffers reused across start tags.
     tag_buf: String,
-    raw_attrs: Vec<(Span, Span)>,
+    raw_attrs: Vec<AttrSpan>,
     plain_attrs: Vec<(Span, ValSpan)>,
     resolved_attrs: Vec<(NameId, Span, ValSpan)>,
     ns_decls: Vec<(Span, Span)>,
@@ -530,8 +536,6 @@ pub struct XmlReader<'g, const N: usize = 4096> {
     /// and the most recently looked-up non-empty URI partition number.
     last_uri: u32,
     name_cache: [Option<(u32, NameId, crate::strings::LocalId)>; 64],
-    queue: VecDeque<(XEv, EventMeta)>,
-    current: Option<XEv>,
     poisoned: bool,
     events: u64,
 }
@@ -562,8 +566,7 @@ impl<'g, const N: usize> XmlReader<'g, N> {
             cfg,
             tables,
             enc: Enc::Unknown,
-            bom16: false,
-            text: String::new(),
+            text: Cow::Owned(String::new()),
             cur: 0,
             line: 1,
             col: 1,
@@ -586,6 +589,10 @@ impl<'g, const N: usize> XmlReader<'g, N> {
             chars_pos: Position::default(),
             chars_ready: false,
             brackets: 0,
+            partial_tag: None,
+            pending: XEv::None,
+            meta: EventMeta::default(),
+            field: 0,
             ev_buf: String::new(),
             tag_buf: String::new(),
             raw_attrs: Vec::new(),
@@ -595,12 +602,173 @@ impl<'g, const N: usize> XmlReader<'g, N> {
             norm_open: Vec::new(),
             last_uri: 0,
             name_cache: [None; 64],
-            queue: VecDeque::new(),
-            current: None,
             poisoned: false,
             events: 0,
         }
     }
+    /// Visits element boundaries at `depth` in a whole XML document.
+    /// Borrows validated UTF-8 input when it fits the token limit and needs
+    /// no line-ending normalization.
+    ///
+    /// ```
+    /// # use exi::{grammar::GrammarSet, strings::{GlobalConfig, GlobalStrings}};
+    /// use exi::xml::{XmlConfig, XmlReader};
+    /// # let strings = GlobalStrings::new(GlobalConfig::new())?;
+    /// # let set = GrammarSet::schemaless();
+    /// # let g = set.attach(&strings)?;
+    /// let mut opened = 0;
+    /// XmlReader::<4096>::visit_document(XmlConfig::new(), &g, b"<root/>", 1, |_, tag| {
+    ///     opened += usize::from(tag.is_some());
+    ///     Ok(())
+    /// })?;
+    /// assert_eq!(opened, 1);
+    /// # Ok::<(), exi::Error>(())
+    /// ```
+    pub fn visit_document(
+        cfg: XmlConfig,
+        grammars: &'g Grammars<'g>,
+        xml: &'g [u8],
+        depth: u32,
+        mut visit: impl FnMut(Name<'_>, Option<StartTag<'_>>) -> Result<()>,
+    ) -> Result<()> {
+        let mut r = Self::new(cfg, grammars);
+        let bytes = xml.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(xml);
+        if bytes.len() <= r.token_cap() && !bytes.contains(&b'\r') {
+            if let Some(text) = scan::xml_utf8(bytes) {
+                r.text = Cow::Borrowed(text);
+                r.enc = Enc::Utf8;
+                r.bytes = xml.len() as u64;
+                r.end_input();
+                r.visit_elements(depth, visit)?;
+                return Ok(());
+            }
+        }
+        let mut rest = xml;
+        loop {
+            rest = &rest[r.feed(rest)..];
+            if rest.is_empty() {
+                r.end_input();
+            }
+            if r.visit_elements(depth, &mut visit)? == crate::Status::End {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Reports complete element boundaries at `depth` (the root is 1).
+    /// The callback receives `Some(tag)` on open and `None` on close, including
+    /// both calls for an empty element. Descendants still undergo XML parsing.
+    /// Refill after `NeedInput`. A callback error stops and poisons the reader.
+    ///
+    /// ```
+    /// use exi::xml::{XmlConfig, XmlReader};
+    /// # use exi::{grammar::GrammarSet, strings::{GlobalConfig, GlobalStrings}};
+    /// # let strings = GlobalStrings::new(GlobalConfig::new())?;
+    /// # let set = GrammarSet::schemaless();
+    /// # let grammars = set.attach(&strings)?;
+    /// let mut r = XmlReader::<64>::new(XmlConfig::new(), &grammars);
+    /// r.feed(b"<stream><message to='a'><body/></message></stream>");
+    /// r.end_input();
+    /// let mut count = 0;
+    /// r.visit_elements(2, |name, tag| {
+    ///     assert!(name.is("", "message"));
+    ///     if let Some(tag) = tag {
+    ///         assert_eq!(tag.attributes().next().unwrap().1, "a");
+    ///     }
+    ///     count += 1;
+    ///     Ok(())
+    /// })?;
+    /// assert_eq!(count, 2);
+    /// # Ok::<(), exi::Error>(())
+    /// ```
+    pub fn visit_elements(
+        &mut self,
+        depth: u32,
+        mut visit: impl FnMut(Name<'_>, Option<StartTag<'_>>) -> Result<()>,
+    ) -> Result<crate::Status> {
+        loop {
+            if let Some(status) = self.prepare()? {
+                return Ok(status);
+            }
+            let (id, prefix, open) = match self.pending {
+                XEv::SE(id, p, empty) => {
+                    let selected = self.field == 0 && self.meta.depth == depth;
+                    self.finish_tag(id, p, empty);
+                    if !selected {
+                        continue;
+                    }
+                    (id, p, true)
+                }
+                XEv::EE(id, p)
+                    if depth.checked_sub(1) == Some(self.meta.depth) =>
+                {
+                    self.events += 1;
+                    self.pending = XEv::None;
+                    (id, p, false)
+                }
+                _ => {
+                    self.events += 1;
+                    self.pending = XEv::None;
+                    continue;
+                }
+            };
+            let name =
+                xname(&self.tables, id, &self.ev_buf[prefix.0..prefix.1]);
+            if let Err(error) = visit(name, open.then(|| self.tag(name))) {
+                self.poisoned = true;
+                return Err(error);
+            }
+        }
+    }
+
+    /// Visits all available events with their positions, in [`Self::next`] order.
+    /// The callback borrows each field directly from the resolved tag.
+    /// Refill after `NeedInput`. A callback error stops and poisons the reader.
+    ///
+    /// ```
+    /// use exi::{Event, Status, xml::{XmlConfig, XmlReader}};
+    /// # use exi::{grammar::GrammarSet, strings::{GlobalConfig, GlobalStrings}};
+    /// # let strings = GlobalStrings::new(GlobalConfig::new())?;
+    /// # let set = GrammarSet::schemaless();
+    /// # let g = set.attach(&strings)?;
+    /// let mut r: XmlReader = XmlReader::new(XmlConfig::new(), &g);
+    /// r.feed(b"<r a='1'/>");
+    /// r.end_input();
+    /// let mut count = 0;
+    /// let status = r.visit(|event, meta| {
+    ///     if let Event::Attribute(..) = event {
+    ///         assert_eq!(meta.depth, 1);
+    ///         count += 1;
+    ///     }
+    ///     Ok(())
+    /// })?;
+    /// assert_eq!((status, count), (Status::End, 1));
+    /// # Ok::<(), exi::Error>(())
+    /// ```
+    pub fn visit(
+        &mut self,
+        mut visit: impl FnMut(&Event<'_>, &EventMeta) -> Result<()>,
+    ) -> Result<crate::Status> {
+        loop {
+            if let Some(status) = self.prepare()? {
+                return Ok(status);
+            }
+            let meta = self.meta;
+            let result = match self.pending {
+                XEv::SE(id, p, empty) if self.field == 0 => {
+                    self.finish_tag(id, p, empty);
+                    let name = xname(&self.tables, id, &self.ev_buf[p.0..p.1]);
+                    self.tag(name).visit(&meta, &mut visit)
+                }
+                _ => visit(&self.take_event(), &meta),
+            };
+            if let Err(error) = result {
+                self.poisoned = true;
+                return Err(error);
+            }
+        }
+    }
+
     /// Same contract as [`Reader::feed`](crate::Reader::feed).
     ///
     /// ```
@@ -736,8 +904,8 @@ impl<const N: usize> EventSource for XmlReader<'_, N> {
 // Implementation
 // =======================================================================================
 
-const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
-const XMLNS_NS: &str = "http://www.w3.org/2000/xmlns/";
+pub(crate) const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
+pub(crate) const XMLNS_NS: &str = "http://www.w3.org/2000/xmlns/";
 
 fn xml_err(detail: &'static str) -> Error {
     Error::new(ErrorKind::Xml, detail)
@@ -811,6 +979,14 @@ impl Dtd {
 
 type Span = (usize, usize);
 
+/// Offsets in the input. A clean value needs no XML normalization.
+#[derive(Clone, Copy)]
+pub(crate) struct AttrSpan {
+    pub(crate) name: Span,
+    pub(crate) value: Span,
+    pub(crate) clean: bool,
+}
+
 #[derive(Copy, Clone, Debug)]
 enum ValSpan {
     Text(usize, usize),
@@ -873,75 +1049,6 @@ fn scan_ascii_xml_run(slice: &[u8]) -> usize {
     i
 }
 
-/// Length of the leading run of ASCII content bytes containing none of
-/// `<`, `&`, `]`.
-#[inline]
-fn scan_content_ascii(bytes: &[u8]) -> usize {
-    let mut i = 0;
-    let len = bytes.len();
-    while i + 8 <= len {
-        let w = u64::from_ne_bytes(bytes[i..i + 8].try_into().unwrap());
-        let stop = (w & SWAR_HI)
-            | has_byte(w, b'<')
-            | has_byte(w, b'&')
-            | has_byte(w, b']');
-        if stop != 0 {
-            break;
-        }
-        i += 8;
-    }
-    i
-}
-
-/// Finds the first occurrence of `needle` in `bytes`.
-#[inline]
-fn scan_byte(bytes: &[u8], needle: u8) -> Option<usize> {
-    let mut i = 0;
-    let len = bytes.len();
-    let pat = SWAR_LO * needle as u64;
-    while i + 8 <= len {
-        let w = u64::from_ne_bytes(bytes[i..i + 8].try_into().unwrap());
-        if has_zero(w ^ pat) != 0 {
-            break;
-        }
-        i += 8;
-    }
-    while i < len {
-        if bytes[i] == needle {
-            return Some(i);
-        }
-        i += 1;
-    }
-    None
-}
-
-/// True when `bytes` has no attribute-normalization triggers (`&`, `<`,
-/// `\t`, `\n`, `\r`).
-#[inline]
-fn scan_attr_clean(bytes: &[u8]) -> bool {
-    let mut i = 0;
-    let len = bytes.len();
-    while i + 8 <= len {
-        let w = u64::from_ne_bytes(bytes[i..i + 8].try_into().unwrap());
-        let hit = has_byte(w, b'&')
-            | has_byte(w, b'<')
-            | has_byte(w, b'\t')
-            | has_byte(w, b'\n')
-            | has_byte(w, b'\r');
-        if hit != 0 {
-            return false;
-        }
-        i += 8;
-    }
-    while i < len {
-        if matches!(bytes[i], b'&' | b'<' | b'\t' | b'\n' | b'\r') {
-            return false;
-        }
-        i += 1;
-    }
-    true
-}
-
 #[inline]
 fn lookup_uri_id(
     tables: &mut SessionTables<'_>,
@@ -997,18 +1104,73 @@ struct Open {
 
 #[derive(Debug)]
 enum XEv {
+    None,
     SD,
     ED,
-    SE(NameId, Span),
+    SE(NameId, Span, bool),
     EE(NameId, Span),
-    AT(NameId, Span, ValSpan),
-    NS(Span, Span, bool),
     CH,
     Text(Span),
     CM(Span),
     PI(Span, Span),
     DT(Span, Span, Span, Span),
     ER(Span),
+}
+
+/// Borrowed namespace declarations and attributes of an opening tag.
+/// See [`XmlReader::visit_elements`] for a complete example.
+pub struct StartTag<'a> {
+    name: Name<'a>,
+    declarations: &'a [(Span, Span)],
+    attrs: &'a [(NameId, Span, ValSpan)],
+    tables: &'a SessionTables<'a>,
+    text: &'a str,
+    scratch: &'a str,
+}
+
+impl<'a> StartTag<'a> {
+    fn visit(
+        &self,
+        meta: &EventMeta,
+        visit: &mut impl FnMut(&Event<'_>, &EventMeta) -> Result<()>,
+    ) -> Result<()> {
+        visit(&Event::StartElement(self.name), meta)?;
+        for ns in self.namespaces() {
+            visit(&Event::Namespace(ns), meta)?;
+        }
+        for (name, value) in self.attributes() {
+            visit(&Event::Attribute(name, Value::Str(value)), meta)?;
+        }
+        Ok(())
+    }
+
+    /// Namespace declarations in document order.
+    pub fn namespaces(&self) -> impl Iterator<Item = NsDecl<'a>> + '_ {
+        self.declarations.iter().map(|&d| self.namespace(d))
+    }
+
+    fn namespace(&self, (p, u): (Span, Span)) -> NsDecl<'a> {
+        let prefix = &self.scratch[p.0..p.1];
+        let uri = &self.scratch[u.0..u.1];
+        NsDecl {
+            prefix,
+            uri,
+            local_element_ns: prefix == self.name.prefix().unwrap_or("")
+                && uri == self.name.uri(),
+        }
+    }
+
+    /// Attributes with resolved names and normalized values.
+    pub fn attributes(&self) -> impl Iterator<Item = (Name<'_>, &str)> {
+        self.attrs.iter().map(|&(id, p, v)| {
+            let name = xname(self.tables, id, &self.scratch[p.0..p.1]);
+            let value = match v {
+                ValSpan::Text(a, b) => &self.text[a..b],
+                ValSpan::Ev(a, b) => &self.scratch[a..b],
+            };
+            (name, value)
+        })
+    }
 }
 
 /// What one parsing step did.
@@ -1018,85 +1180,158 @@ enum P {
     Need,
 }
 
-/// A small cursor over declaration text.
-struct Cur<'a> {
-    s: &'a str,
-    i: usize,
+/// Cursor shared by the streaming reader and the whole-document builder.
+pub(crate) struct Cur<'a> {
+    pub(crate) s: &'a str,
+    pub(crate) i: usize,
 }
 
 impl<'a> Cur<'a> {
-    fn rest(&self) -> &'a str {
+    #[inline]
+    pub(crate) fn rest(&self) -> &'a str {
         &self.s[self.i..]
     }
     fn done(&self) -> bool {
         self.i >= self.s.len()
     }
-    fn ws(&mut self) -> bool {
-        let bytes = self.rest().as_bytes();
-        let mut n = 0;
-        while n < bytes.len()
-            && matches!(bytes[n], b' ' | b'\t' | b'\n' | b'\r')
-        {
-            n += 1;
+    #[inline]
+    pub(crate) fn ws(&mut self) -> bool {
+        let start = self.i;
+        while matches!(
+            self.s.as_bytes().get(self.i),
+            Some(b' ' | b'\t' | b'\n' | b'\r')
+        ) {
+            self.i += 1;
         }
-        self.i += n;
-        n > 0
+        self.i != start
     }
-    fn eat(&mut self, lit: &str) -> bool {
-        if self.rest().starts_with(lit) {
+
+    #[inline]
+    pub(crate) fn eat(&mut self, lit: &str) -> bool {
+        if self.s.as_bytes()[self.i..].starts_with(lit.as_bytes()) {
             self.i += lit.len();
             true
         } else {
             false
         }
     }
+
+    #[inline]
     fn name_span(&mut self) -> Option<Span> {
-        let start = self.i;
-        let r = self.rest();
-        let bytes = r.as_bytes();
-        let &first = bytes.first()?;
-        let n = if first.is_ascii_alphabetic() || first == b'_' || first == b':'
-        {
-            let mut k = 1;
-            while k < bytes.len() {
-                let b = bytes[k];
-                if b.is_ascii_alphanumeric()
-                    || matches!(b, b'-' | b'.' | b'_' | b':')
-                {
-                    k += 1;
-                } else if b >= 0x80 {
-                    k += r[k..]
-                        .find(|c: char| !is_name_char(c))
-                        .unwrap_or(r.len() - k);
-                    break;
-                } else {
-                    break;
+        // XML 1.0 §2.3. The first byte must be a NameStartChar.
+        const START: u8 = 2;
+        static CLASS: [u8; 256] = {
+            let mut table = [0; 256];
+            let mut i = 0;
+            while i < 128 {
+                let b = i as u8;
+                if b.is_ascii_alphabetic() || matches!(b, b'_' | b':') {
+                    table[i] = START;
+                } else if b.is_ascii_digit() || matches!(b, b'-' | b'.') {
+                    table[i] = 1;
                 }
+                i += 1;
             }
-            self.i += k;
-            return Some((start, start + k));
-        } else if first >= 0x80 {
-            r.find(|c: char| !is_name_char(c)).unwrap_or(r.len())
-        } else {
-            return None;
+            table
         };
-        let name = &r[..n];
-        if is_name(name) {
-            self.i += n;
-            Some((start, start + n))
-        } else {
-            None
+        let start = self.i;
+        let bytes = self.s.as_bytes();
+        let &first = bytes.get(start)?;
+        if first.is_ascii() && CLASS[first as usize] != START {
+            return None;
         }
+        let mut end = start;
+        while end < bytes.len() && CLASS[bytes[end] as usize] != 0 {
+            end += 1;
+        }
+        if matches!(bytes.get(end), Some(0x80..)) {
+            let tail = &self.s[end..];
+            if end == start && !tail.starts_with(is_name_start) {
+                return None;
+            }
+            end += tail.find(|c| !is_name_char(c)).unwrap_or(tail.len());
+        }
+        self.i = end;
+        Some((start, end))
     }
     fn name(&mut self) -> Option<&'a str> {
         let (a, b) = self.name_span()?;
         Some(&self.s[a..b])
     }
+    /// Reads a complete start tag from decoded input. Attribute spans stay
+    /// valid until the tag's events have been delivered.
+    #[inline]
+    pub(crate) fn start_tag(
+        &mut self,
+        attrs: &mut Vec<AttrSpan>,
+    ) -> Result<(Span, bool)> {
+        let name = self
+            .name_span()
+            .ok_or_else(|| xml_err("a start tag without a name"))?;
+        loop {
+            let spaced = self.ws();
+            if self.eat(">") {
+                return Ok((name, false));
+            }
+            if self.eat("/>") {
+                return Ok((name, true));
+            }
+            if !spaced {
+                return Err(xml_err(
+                    "attributes must be separated by white space",
+                ));
+            }
+            let attr = self
+                .name_span()
+                .ok_or_else(|| xml_err("a malformed attribute"))?;
+            self.ws();
+            if !self.eat("=") {
+                return Err(xml_err("an attribute without a value"));
+            }
+            self.ws();
+            let bytes = &self.s.as_bytes()[self.i..];
+            let Some(&quote @ (b'\'' | b'"')) = bytes.first() else {
+                return Err(xml_err("an attribute value without quotes"));
+            };
+            let value = &bytes[1..];
+            let stop =
+                scan::find_any(value, [quote, b'<', b'&', b'\t', b'\n']);
+            let clean = value.get(stop) == Some(&quote);
+            let end = if clean {
+                stop
+            } else {
+                stop + scan::find_any(&value[stop..], [quote])
+            };
+            if end == value.len() {
+                return Err(xml_err("an attribute value without quotes"));
+            }
+            // Ordinary attributes are checked once, by expanded name.
+            let spelling = &self.s.as_bytes()[attr.0..attr.1];
+            if spelling.starts_with(b"xmlns")
+                && attrs.iter().any(|a| {
+                    &self.s.as_bytes()[a.name.0..a.name.1] == spelling
+                })
+            {
+                return Err(xml_err("an attribute given twice"));
+            }
+            let start = self.i + 1;
+            attrs.push(AttrSpan {
+                name: attr,
+                value: (start, start + end),
+                clean,
+            });
+            self.i = start + end + 1;
+        }
+    }
+
     fn quoted_span(&mut self) -> Option<Span> {
         let r = self.rest();
         let bytes = r.as_bytes();
         let q = *bytes.first().filter(|&&b| b == b'"' || b == b'\'')?;
-        let end = scan_byte(&bytes[1..], q)?;
+        let end = scan::find_any(&bytes[1..], [q]);
+        if end == bytes.len() - 1 {
+            return None;
+        }
         let start = self.i + 1;
         self.i += end + 2;
         Some((start, start + end))
@@ -1105,7 +1340,7 @@ impl<'a> Cur<'a> {
         let (a, b) = self.quoted_span()?;
         Some(&self.s[a..b])
     }
-    fn until(&mut self, lit: &str) -> Option<&'a str> {
+    pub(crate) fn until(&mut self, lit: &str) -> Option<&'a str> {
         let r = self.rest();
         let end = r.find(lit)?;
         self.i += end + lit.len();
@@ -1126,6 +1361,60 @@ impl<'a> Cur<'a> {
                 _ => self.i += c.len_utf8(),
             }
         }
+    }
+}
+
+pub(crate) fn xml_decl(data: &str, utf16: bool) -> Result<bool> {
+    let mut c = Cur { s: data, i: 0 };
+    fn attr<'a>(c: &mut Cur<'a>, name: &str) -> Result<Option<&'a str>> {
+        let save = c.i;
+        c.ws();
+        if !c.eat(name) {
+            c.i = save;
+            return Ok(None);
+        }
+        c.ws();
+        if !c.eat("=") {
+            return Err(xml_err("a malformed XML declaration"));
+        }
+        c.ws();
+        c.quoted()
+            .map(Some)
+            .ok_or_else(|| xml_err("a malformed XML declaration"))
+    }
+    let version = attr(&mut c, "version")?
+        .ok_or_else(|| xml_err("an XML declaration without a version"))?;
+    let encoding = attr(&mut c, "encoding")?;
+    let standalone = attr(&mut c, "standalone")?;
+    c.ws();
+    if !c.done() {
+        return Err(xml_err("a malformed XML declaration"));
+    }
+    match version {
+        "1.0" => {}
+        "1.1" => {
+            return Err(Error::new(ErrorKind::Unsupported, "XML 1.1"));
+        }
+        _ => return Err(xml_err("an XML version other than 1.0")),
+    }
+    if let Some(e) = encoding {
+        let declared_utf16 = e.eq_ignore_ascii_case("utf-16");
+        if !declared_utf16 && !e.eq_ignore_ascii_case("utf-8") {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                "an encoding other than UTF-8 and UTF-16",
+            ));
+        }
+        if declared_utf16 != utf16 {
+            return Err(xml_err(
+                "the declared encoding does not match the octets",
+            ));
+        }
+    }
+    match standalone {
+        None | Some("no") => Ok(false),
+        Some("yes") => Ok(true),
+        Some(_) => Err(xml_err("standalone must be yes or no")),
     }
 }
 
@@ -1165,15 +1454,109 @@ fn char_ref(body: &str) -> Result<char> {
     })
 }
 
-fn predefined(name: &str) -> Option<char> {
-    Some(match name {
+pub(crate) fn reference_char(name: &str) -> Result<Option<char>> {
+    if let Some(num) = name.strip_prefix('#') {
+        return char_ref(num).map(Some);
+    }
+    Ok(Some(match name {
         "lt" => '<',
         "gt" => '>',
         "amp" => '&',
         "apos" => '\'',
         "quot" => '"',
-        _ => return None,
-    })
+        _ => return Ok(None),
+    }))
+}
+
+#[cfg(feature = "dom")]
+pub(crate) fn normalize_attribute<'a>(
+    raw: &str,
+    out: &'a mut String,
+    limits: &Limits,
+) -> Result<&'a str> {
+    out.clear();
+    normalize_into(
+        &Dtd::default(),
+        limits,
+        &mut 0,
+        raw,
+        out,
+        &mut Vec::new(),
+    )?;
+    Ok(out)
+}
+
+/// Attribute value normalization (XML 1.0 §3.3.3), with references
+/// expanded.
+fn normalize_into(
+    dtd: &Dtd,
+    limits: &Limits,
+    expanded: &mut u64,
+    raw: &str,
+    out: &mut String,
+    open: &mut Vec<String>,
+) -> Result<()> {
+    let mut rest = raw;
+    while !rest.is_empty() {
+        let i = scan::find_any(rest.as_bytes(), *b"&<\t\n\r");
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let Some(c) = rest.chars().next() else { break };
+        match c {
+            '<' => return Err(xml_err("< in an attribute value")),
+            '\t' | '\n' | '\r' => {
+                out.push(' ');
+                rest = &rest[1..];
+            }
+            _ => {
+                let end = rest
+                    .find(';')
+                    .ok_or_else(|| xml_err("an unterminated reference"))?;
+                let body = &rest[1..end];
+                if let Some(c) = reference_char(body)? {
+                    out.push(c);
+                } else {
+                    match dtd.entity(body) {
+                        Some(Entity::Internal(text)) => {
+                            if open.iter().any(|n| n == body) {
+                                return Err(xml_err(
+                                    "an entity that refers to itself",
+                                ));
+                            }
+                            if open.len()
+                                >= limits.get_max_entity_depth() as usize
+                            {
+                                return Err(limit(
+                                    "entities nested deeper than max_entity_depth",
+                                ));
+                            }
+                            *expanded += text.len() as u64;
+                            if *expanded > limits.get_max_expanded_bytes() {
+                                return Err(limit(
+                                    "entity expansion beyond max_expanded_bytes",
+                                ));
+                            }
+                            open.push(body.into());
+                            normalize_into(
+                                dtd, limits, expanded, text, out, open,
+                            )?;
+                            open.pop();
+                        }
+                        Some(_) => {
+                            return Err(xml_err(
+                                "an external or unparsed entity in an attribute value",
+                            ));
+                        }
+                        None => {
+                            return Err(xml_err("an undeclared entity"));
+                        }
+                    }
+                }
+                rest = &rest[end + 1..];
+            }
+        }
+    }
+    Ok(())
 }
 
 fn lookup_ns<'a, S: AsRef<str>>(
@@ -1205,7 +1588,7 @@ fn name_cache_slot(uri: u32, b: &[u8]) -> usize {
 /// Splits a name already validated by `Cur::name_span` (or `is_name`) into
 /// `(prefix, local)`.
 #[inline]
-fn split_qname(q: &str) -> Result<(&str, &str)> {
+pub(crate) fn split_qname(q: &str) -> Result<(&str, &str)> {
     match q.as_bytes().iter().position(|&b| b == b':') {
         None => Ok(("", q)),
         Some(i) => {
@@ -1271,7 +1654,7 @@ impl<'g, const N: usize> XmlReader<'g, N> {
         if self.ring.is_empty() {
             if self.ended && self.pending_cr {
                 self.pending_cr = false;
-                self.text.push('\n');
+                self.text.to_mut().push('\n');
             }
             return;
         }
@@ -1288,9 +1671,10 @@ impl<'g, const N: usize> XmlReader<'g, N> {
                 *slot = byte_at(k);
             }
             let p = &head[..hlen];
-            let bom_prefix = [&[0xEF, 0xBB, 0xBF][..], &[0xFF, 0xFE], &[0xFE, 0xFF]]
-                .iter()
-                .any(|bom| bom.starts_with(p) || p.starts_with(bom));
+            let bom_prefix =
+                [&[0xEF, 0xBB, 0xBF][..], &[0xFF, 0xFE], &[0xFE, 0xFF]]
+                    .iter()
+                    .any(|bom| bom.starts_with(p) || p.starts_with(bom));
             if !self.ended && total < 3 && bom_prefix {
                 return;
             }
@@ -1299,17 +1683,16 @@ impl<'g, const N: usize> XmlReader<'g, N> {
                 i = 3;
             } else if p.starts_with(&[0xFF, 0xFE]) {
                 self.enc = Enc::Utf16Le;
-                self.bom16 = true;
                 i = 2;
             } else if p.starts_with(&[0xFE, 0xFF]) {
                 self.enc = Enc::Utf16Be;
-                self.bom16 = true;
                 i = 2;
             } else {
                 self.enc = Enc::Utf8;
             }
         }
-        self.text.reserve(total - i);
+        let text = self.text.to_mut();
+        text.reserve(total - i);
         while i < total {
             match self.enc {
                 Enc::Utf8 | Enc::Unknown => {
@@ -1322,7 +1705,7 @@ impl<'g, const N: usize> XmlReader<'g, N> {
                         let run = scan_ascii_xml_run(slice);
                         if run > 0 {
                             // SAFETY: every byte in `slice[..run]` is 7-bit ASCII.
-                            self.text.push_str(unsafe {
+                            text.push_str(unsafe {
                                 core::str::from_utf8_unchecked(&slice[..run])
                             });
                             i += run;
@@ -1370,7 +1753,7 @@ impl<'g, const N: usize> XmlReader<'g, N> {
                             Some(xml_err("a character outside XML Char"));
                         break;
                     }
-                    push_char(&mut self.text, &mut self.pending_cr, c);
+                    push_char(text, &mut self.pending_cr, c);
                     i += n;
                 }
                 Enc::Utf16Le | Enc::Utf16Be => {
@@ -1427,7 +1810,7 @@ impl<'g, const N: usize> XmlReader<'g, N> {
                             Some(xml_err("a character outside XML Char"));
                         break;
                     }
-                    push_char(&mut self.text, &mut self.pending_cr, c);
+                    push_char(text, &mut self.pending_cr, c);
                     i += n;
                 }
             }
@@ -1436,7 +1819,7 @@ impl<'g, const N: usize> XmlReader<'g, N> {
         self.bytes += i as u64;
         if self.ended && self.ring.is_empty() && self.pending_cr {
             self.pending_cr = false;
-            self.text.push('\n');
+            text.push('\n');
         }
     }
 
@@ -1456,81 +1839,72 @@ impl<'g, const N: usize> XmlReader<'g, N> {
     }
 
     fn adv(&mut self, n: usize) {
-        match self.ents.last_mut() {
-            Some(e) => e.pos += n,
-            None => {
-                let bytes = &self.text.as_bytes()[self.cur..self.cur + n];
-                let mut i = 0;
-                let len = bytes.len();
-                while i + 8 <= len {
-                    let w =
-                        u64::from_ne_bytes(bytes[i..i + 8].try_into().unwrap());
-                    if ((w & SWAR_HI) | has_byte(w, b'\n')) != 0 {
-                        break;
-                    }
-                    i += 8;
-                }
-                if i == len {
-                    self.col += len as u32;
-                } else {
-                    let rest = &bytes[i..];
-                    let mut lines = 0u32;
-                    let mut last_nl = None;
-                    let mut ascii = true;
-                    for (j, &b) in rest.iter().enumerate() {
-                        if b == b'\n' {
-                            lines += 1;
-                            last_nl = Some(j);
-                        } else if b >= 0x80 {
-                            ascii = false;
-                        }
-                    }
-                    if let Some(pos) = last_nl {
-                        self.line += lines;
-                        let tail = &rest[pos + 1..];
-                        self.col = 1
-                            + if ascii {
-                                tail.len() as u32
-                            } else {
-                                tail.iter()
-                                    .filter(|&&b| (b & 0xC0) != 0x80)
-                                    .count() as u32
-                            };
-                    } else if ascii {
-                        self.col += len as u32;
-                    } else {
-                        let tail_cols = rest
-                            .iter()
-                            .filter(|&&b| (b & 0xC0) != 0x80)
-                            .count() as u32;
-                        self.col += i as u32 + tail_cols;
-                    }
-                }
-                self.cur += n;
+        if let Some(e) = self.ents.last_mut() {
+            e.pos += n;
+            return;
+        }
+        let end = self.cur + n;
+        let mut bytes = &self.text.as_bytes()[self.cur..end];
+        self.cur = end;
+        let mut col = self.col;
+        while let Some(word) = bytes.first_chunk::<8>() {
+            let w = u64::from_ne_bytes(*word);
+            if (w & SWAR_HI) | has_byte(w, b'\n') != 0 {
+                break;
+            }
+            col += 8;
+            bytes = &bytes[8..];
+        }
+        // Input is validated. Each UTF-8 leading byte starts one column.
+        for &b in bytes {
+            if b == b'\n' {
+                self.line += 1;
+                col = 1;
+            } else {
+                col += u32::from(b & 0xc0 != 0x80);
             }
         }
+        self.col = col;
     }
 
-    /// Reclaims parsed prefix of `self.text`. Only called when `self.queue`
-    /// is empty, so zero-copy spans into `self.text` stay valid while queued.
+    /// Reclaim the parsed prefix only after all spans have been delivered.
     #[inline]
     fn compact_text(&mut self) {
-        if self.cur == self.text.len() {
-            if self.cur > 0 {
-                self.text.clear();
-                self.cur = 0;
-            }
-        } else if self.cur > 4096 && self.cur * 2 > self.text.len() {
-            self.text.drain(..self.cur);
+        let Cow::Owned(text) = &mut self.text else { return };
+        if self.cur > 0 && self.cur >= text.len() - self.cur {
+            text.drain(..self.cur);
             self.cur = 0;
         }
     }
 
-    fn queue(&mut self, ev: XEv, depth: u32, pos: Position) {
-        self.queue.push_back((
-            ev,
-            EventMeta { depth, position: pos, flags: ValueFlags::empty() },
-        ));
+    fn emit(&mut self, ev: XEv, depth: u32, pos: Position) {
+        self.pending = ev;
+        self.meta =
+            EventMeta { depth, position: pos, flags: ValueFlags::empty() };
+    }
+
+    fn finish_tag(&mut self, id: NameId, prefix: Span, empty: bool) {
+        self.events += (1 + self.ns_decls.len() + self.resolved_attrs.len()
+            - self.field) as u64;
+        self.field = 0;
+        self.pending = if empty {
+            self.meta.depth -= 1;
+            XEv::EE(id, prefix)
+        } else {
+            XEv::None
+        };
+    }
+
+    #[inline]
+    fn tag<'a>(&'a self, name: Name<'a>) -> StartTag<'a> {
+        StartTag {
+            name,
+            declarations: &self.ns_decls,
+            attrs: &self.resolved_attrs,
+            tables: &self.tables,
+            text: &self.text,
+            scratch: &self.ev_buf,
+        }
     }
 
     fn flush_chars(&mut self) {
@@ -1538,7 +1912,7 @@ impl<'g, const N: usize> XmlReader<'g, N> {
             let pos = self.chars_pos;
             self.chars_len = 0;
             self.chars_ready = true;
-            self.queue(XEv::CH, self.stack.len() as u32, pos);
+            self.emit(XEv::CH, self.stack.len() as u32, pos);
         }
     }
 
@@ -1630,7 +2004,7 @@ impl<'g, const N: usize> XmlReader<'g, N> {
                     )),
                     XPhase::Epilog => {
                         let pos = self.pos_now();
-                        self.queue(XEv::ED, 0, pos);
+                        self.emit(XEv::ED, 0, pos);
                         self.phase = XPhase::Done;
                         Ok(true)
                     }
@@ -1791,29 +2165,27 @@ impl<'g, const N: usize> XmlReader<'g, N> {
         // A run of text up to markup or a reference.
         let bytes = s.as_bytes();
         let mut brackets = self.brackets;
-        let (mut n, mut char_count) = if brackets == 0 {
-            let fast = scan_content_ascii(bytes);
-            (fast, fast as u64)
-        } else {
-            (0, 0)
-        };
-        while n < bytes.len() {
-            let byte = bytes[n];
-            if byte == b'<' || byte == b'&' {
+        let mut n = 0;
+        loop {
+            let run = scan::find_any(&bytes[n..], *b"<&]");
+            if run > 0 {
+                if brackets >= 2 && bytes[n] == b'>' {
+                    return Err(
+                        xml_err("]]> in character data").at(self.pos_now())
+                    );
+                }
+                brackets = 0;
+                n += run;
+            }
+            if bytes.get(n) != Some(&b']') {
                 break;
             }
-            if byte == b']' {
+            while bytes.get(n) == Some(&b']') {
                 brackets = brackets.saturating_add(1);
-            } else if byte == b'>' && brackets >= 2 {
-                return Err(xml_err("]]> in character data").at(self.pos_now()));
-            } else {
-                brackets = 0;
+                n += 1;
             }
-            if (byte & 0xC0) != 0x80 {
-                char_count += 1;
-            }
-            n += 1;
         }
+
         // Zero-copy fast path: single text run directly followed by a non-CDATA
         // tag (`<tag`, `</tag`, `<?pi`), outside entities and with `chars` empty.
         let flush_now = n < bytes.len()
@@ -1821,7 +2193,8 @@ impl<'g, const N: usize> XmlReader<'g, N> {
             && ((n + 1 < bytes.len() && bytes[n + 1] != b'!')
                 || (fin && !s[n..].starts_with("<![CDATA[")));
         if flush_now && self.chars.is_empty() && self.ents.is_empty() {
-            if char_count > self.cfg.limits.get_max_value_chars() {
+            let max = self.cfg.limits.get_max_value_chars();
+            if n as u64 > max && s[..n].chars().count() as u64 > max {
                 return Err(limit(
                     "character data longer than max_value_chars",
                 ));
@@ -1830,21 +2203,11 @@ impl<'g, const N: usize> XmlReader<'g, N> {
             let span = (self.cur, self.cur + n);
             self.brackets = 0;
             self.adv(n);
-            self.queue(XEv::Text(span), self.stack.len() as u32, pos);
+            self.emit(XEv::Text(span), self.stack.len() as u32, pos);
             return Ok(P::Produced);
         }
         self.brackets = brackets;
-        if self.chars.is_empty() {
-            self.chars_pos = self.pos_now();
-        }
-        self.chars_len += char_count;
-        if self.chars_len > self.cfg.limits.get_max_value_chars() {
-            return Err(limit("character data longer than max_value_chars"));
-        }
-        match self.ents.last() {
-            Some(e) => self.chars.push_str(&e.text[e.pos..e.pos + n]),
-            None => self.chars.push_str(&self.text[self.cur..self.cur + n]),
-        }
+        self.add_input(0, n)?;
         self.adv(n);
         if flush_now {
             self.brackets = 0;
@@ -1867,21 +2230,16 @@ impl<'g, const N: usize> XmlReader<'g, N> {
             }
             return Ok(P::Need);
         };
-        let body: String = s[1..end].into();
+        let body = &s[1..end];
+        if let Some(c) = reference_char(body).map_err(|e| e.at(pos))? {
+            self.brackets = 0;
+            let mut b = [0u8; 4];
+            self.add_chars(c.encode_utf8(&mut b))?;
+            self.adv(end + 1);
+            return Ok(P::Again);
+        }
+        let body = String::from(body);
         self.brackets = 0;
-        if let Some(num) = body.strip_prefix('#') {
-            let c = char_ref(num).map_err(|e| e.at(pos))?;
-            let mut b = [0u8; 4];
-            self.add_chars(c.encode_utf8(&mut b))?;
-            self.adv(end + 1);
-            return Ok(P::Again);
-        }
-        if let Some(c) = predefined(&body) {
-            let mut b = [0u8; 4];
-            self.add_chars(c.encode_utf8(&mut b))?;
-            self.adv(end + 1);
-            return Ok(P::Again);
-        }
         if !is_name(&body) {
             return Err(xml_err("a reference that is not a name").at(pos));
         }
@@ -1914,7 +2272,7 @@ impl<'g, const N: usize> XmlReader<'g, N> {
         }
         self.adv(end + 1);
         let span = self.push_ev_str(name);
-        self.queue(XEv::ER(span), self.stack.len() as u32, pos);
+        self.emit(XEv::ER(span), self.stack.len() as u32, pos);
         Ok(P::Produced)
     }
 
@@ -1940,7 +2298,9 @@ impl<'g, const N: usize> XmlReader<'g, N> {
             let start = self.ev_buf.len();
             match self.ents.last() {
                 Some(e) => self.ev_buf.push_str(&e.text[e.pos + 4..e.pos + i]),
-                None => self.ev_buf.push_str(&self.text[self.cur + 4..self.cur + i]),
+                None => self
+                    .ev_buf
+                    .push_str(&self.text[self.cur + 4..self.cur + i]),
             }
             Some((start, self.ev_buf.len()))
         } else {
@@ -1949,7 +2309,7 @@ impl<'g, const N: usize> XmlReader<'g, N> {
         self.at_start = false;
         self.adv(i + 3);
         if let Some(span) = span {
-            self.queue(XEv::CM(span), self.stack.len() as u32, pos);
+            self.emit(XEv::CM(span), self.stack.len() as u32, pos);
             return Ok(P::Produced);
         }
         Ok(P::Again)
@@ -1975,7 +2335,11 @@ impl<'g, const N: usize> XmlReader<'g, N> {
         if target.eq_ignore_ascii_case("xml") {
             if target == "xml" && self.at_start && self.phase == XPhase::Prolog
             {
-                self.xml_decl(data).map_err(|e| e.at(pos))?;
+                self.standalone = xml_decl(
+                    data,
+                    matches!(self.enc, Enc::Utf16Le | Enc::Utf16Be),
+                )
+                .map_err(|e| e.at(pos))?;
                 self.at_start = false;
                 self.adv(end + 2);
                 return Ok(P::Again);
@@ -1992,116 +2356,31 @@ impl<'g, const N: usize> XmlReader<'g, N> {
         self.at_start = false;
         self.adv(end + 2);
         if let Some((ts, ds)) = spans {
-            self.queue(XEv::PI(ts, ds), self.stack.len() as u32, pos);
+            self.emit(XEv::PI(ts, ds), self.stack.len() as u32, pos);
             return Ok(P::Produced);
         }
         Ok(P::Again)
     }
 
-    fn xml_decl(&mut self, data: &str) -> Result<()> {
-        let mut c = Cur { s: data, i: 0 };
-        let attr = |c: &mut Cur<'_>, name: &str| -> Result<Option<String>> {
-            let save = c.i;
-            c.ws();
-            if !c.eat(name) {
-                c.i = save;
-                return Ok(None);
-            }
-            c.ws();
-            if !c.eat("=") {
-                return Err(xml_err("a malformed XML declaration"));
-            }
-            c.ws();
-            c.quoted()
-                .map(|v| Some(v.into()))
-                .ok_or_else(|| xml_err("a malformed XML declaration"))
-        };
-        let version = attr(&mut c, "version")?
-            .ok_or_else(|| xml_err("an XML declaration without a version"))?;
-        let encoding = attr(&mut c, "encoding")?;
-        let standalone = attr(&mut c, "standalone")?;
-        c.ws();
-        if !c.done() {
-            return Err(xml_err("a malformed XML declaration"));
-        }
-        match version.as_str() {
-            "1.0" => {}
-            "1.1" => {
-                return Err(Error::new(ErrorKind::Unsupported, "XML 1.1"));
-            }
-            _ => return Err(xml_err("an XML version other than 1.0")),
-        }
-        if let Some(e) = encoding {
-            let utf16 = matches!(self.enc, Enc::Utf16Le | Enc::Utf16Be);
-            match e.to_ascii_lowercase().as_str() {
-                "utf-8" if !utf16 => {}
-                "utf-16" if utf16 => {}
-                "utf-8" | "utf-16" => {
-                    return Err(xml_err(
-                        "the declared encoding does not match the octets",
-                    ));
-                }
-                _ => {
-                    return Err(Error::new(
-                        ErrorKind::Unsupported,
-                        "an encoding other than UTF-8 and UTF-16",
-                    ));
-                }
-            }
-        }
-        match standalone.as_deref() {
-            None | Some("no") => {}
-            Some("yes") => self.standalone = true,
-            Some(_) => return Err(xml_err("standalone must be yes or no")),
-        }
-        Ok(())
-    }
-
     /// The end of a tag: the `>` outside quoted values.
-    fn tag_end(&self) -> Result<core::result::Result<usize, P>> {
+    fn tag_end(&mut self) -> Result<core::result::Result<usize, P>> {
+        let (mut i, mut quote) = self.partial_tag.take().unwrap_or((1, 0));
         let (s, fin) = self.peek();
         let bytes = s.as_bytes();
-        let len = bytes.len();
-        let mut quote = 0u8;
-        let mut i = 1;
-        while i < len {
-            if quote == 0 {
-                while i + 8 <= len {
-                    let w =
-                        u64::from_ne_bytes(bytes[i..i + 8].try_into().unwrap());
-                    let stop = has_byte(w, b'>')
-                        | has_byte(w, b'"')
-                        | has_byte(w, b'\'')
-                        | has_byte(w, b'<');
-                    if stop != 0 {
-                        break;
-                    }
-                    i += 8;
-                }
-                if i >= len {
-                    break;
-                }
-                match bytes[i] {
-                    b'>' => return Ok(Ok(i)),
-                    b'"' | b'\'' => quote = bytes[i],
-                    b'<' => return Err(xml_err("< inside a tag")),
-                    _ => {}
-                }
+        while i < bytes.len() {
+            i += if quote == 0 {
+                scan::find_any(&bytes[i..], *b"<>\"'")
             } else {
-                let pat = SWAR_LO * quote as u64;
-                while i + 8 <= len {
-                    let w =
-                        u64::from_ne_bytes(bytes[i..i + 8].try_into().unwrap());
-                    if has_zero(w ^ pat) != 0 {
-                        break;
-                    }
-                    i += 8;
-                }
-                if i >= len {
-                    break;
-                }
-                if bytes[i] == quote {
-                    quote = 0;
+                scan::find_any(&bytes[i..], [quote])
+            };
+            let Some(&b) = bytes.get(i) else { break };
+            if quote != 0 {
+                quote = 0;
+            } else {
+                match b {
+                    b'>' => return Ok(Ok(i)),
+                    b'<' => return Err(xml_err("< inside a tag")),
+                    _ => quote = b,
                 }
             }
             i += 1;
@@ -2109,257 +2388,125 @@ impl<'g, const N: usize> XmlReader<'g, N> {
         if fin {
             Err(xml_err("a tag that does not end"))
         } else {
+            self.partial_tag = Some((i, quote));
             Ok(Err(P::Need))
         }
     }
 
     fn start_tag(&mut self) -> Result<P> {
         let pos = self.pos_now();
-        let end = match self.tag_end().map_err(|e| e.at(pos))? {
-            Ok(e) => e,
-            Err(p) => return Ok(p),
-        };
-        if self.ents.is_empty() && self.dtd.attlists.is_empty() {
-            return self.start_tag_fast(end, pos);
-        }
-        self.tag_buf.clear();
-        match self.ents.last() {
-            Some(e) => self.tag_buf.push_str(&e.text[e.pos + 1..e.pos + end]),
-            None => self.tag_buf.push_str(&self.text[self.cur + 1..self.cur + end]),
-        }
-        let (body_len, empty) = if self.tag_buf.ends_with('/') {
-            (self.tag_buf.len() - 1, true)
-        } else {
-            (self.tag_buf.len(), false)
-        };
-        self.raw_attrs.clear();
-        let qname_span = {
-            let mut c = Cur { s: &self.tag_buf[..body_len], i: 0 };
-            let qname = c
-                .name_span()
-                .ok_or_else(|| xml_err("a start tag without a name").at(pos))?;
-            loop {
-                let had_space = c.ws();
-                if c.done() {
-                    break;
-                }
-                if !had_space {
-                    return Err(xml_err(
-                        "attributes must be separated by white space",
-                    )
-                    .at(pos));
-                }
-                let name = c
-                    .name_span()
-                    .ok_or_else(|| xml_err("a malformed attribute").at(pos))?;
-                c.ws();
-                if !c.eat("=") {
-                    return Err(xml_err("an attribute without a value").at(pos));
-                }
-                c.ws();
-                let v = c.quoted_span().ok_or_else(|| {
-                    xml_err("an attribute value without quotes").at(pos)
-                })?;
-                let name_str = &self.tag_buf[name.0..name.1];
-                if self
-                    .raw_attrs
-                    .iter()
-                    .any(|&(ns, _)| &self.tag_buf[ns.0..ns.1] == name_str)
-                {
-                    return Err(xml_err("an attribute given twice").at(pos));
-                }
-                self.raw_attrs.push((name, v));
+        // A split tag resumes the delimiter scan until all its bytes arrive.
+        if self.partial_tag.is_some() {
+            if let Err(p) = self.tag_end().map_err(|e| e.at(pos))? {
+                return Ok(p);
             }
-            qname
+        }
+        let (input, start) = match self.ents.last() {
+            Some(e) => (e.text.as_str(), e.pos),
+            None => (self.text.as_ref(), self.cur),
         };
-        self.adv(end + 1);
-        self.element(qname_span, empty, pos).map_err(|e| {
-            if e.position() == Position::default() { e.at(pos) } else { e }
-        })?;
-        Ok(P::Produced)
-    }
-
-    /// Zero-copy start-tag parser for the common case: direct input (not
-    /// inside an entity) and no DTD ATTLIST declarations.
-    fn start_tag_fast(&mut self, end: usize, pos: Position) -> Result<P> {
+        let mut cursor = Cur { s: input, i: start + 1 };
+        self.raw_attrs.clear();
+        let (mut qname, empty) = match cursor.start_tag(&mut self.raw_attrs) {
+            Ok(tag) => tag,
+            Err(error) => {
+                return match self.tag_end().map_err(|e| e.at(pos))? {
+                    Ok(_) => Err(error.at(pos)),
+                    Err(p) => Ok(p),
+                };
+            }
+        };
+        let len = cursor.i - start;
         let limits = self.cfg.limits;
         if self.stack.len() as u32 + 1 > limits.get_max_depth() {
             return Err(limit("elements nested deeper than max_depth").at(pos));
         }
-        let base = self.cur + 1;
-        let raw_end = self.cur + end;
-        let (body_end, empty) =
-            if raw_end > base && self.text.as_bytes()[raw_end - 1] == b'/' {
-                (raw_end - 1, true)
-            } else {
-                (raw_end, false)
-            };
-        let body = &self.text[base..body_end];
-        let mut c = Cur { s: body, i: 0 };
-        let qrel = c
-            .name_span()
-            .ok_or_else(|| xml_err("a start tag without a name").at(pos))?;
-        let qname = (base + qrel.0, base + qrel.1);
-        let had_first_space = c.ws();
-        if c.done() {
-            // Fast path: tag with no attributes at all.
-            let (eprefix_str, elocal_str) =
-                split_qname(&self.text[qname.0..qname.1])
-                    .map_err(|e| e.at(pos))?;
-            let eprefix_span = if eprefix_str.is_empty() {
-                (0, 0)
-            } else {
-                let s = self.ev_buf.len();
-                self.ev_buf.push_str(eprefix_str);
-                (s, self.ev_buf.len())
-            };
-            let u = if self.ns.is_empty() && eprefix_str.is_empty() {
-                0
-            } else {
-                let euri = lookup_ns(&self.ns, eprefix_str)
-                    .ok_or_else(|| xml_err("an undeclared prefix").at(pos))?;
-                lookup_uri_id(&mut self.tables, &mut self.last_uri, euri)
-                    .map_err(|e| e.at(pos))?
-            };
-            let id = lookup_name_id(
-                &mut self.tables,
-                &mut self.name_cache,
-                u,
-                elocal_str,
-            )
-            .map_err(|e| e.at(pos))?;
-            self.adv(end + 1);
-            let depth = self.stack.len() as u32 + 1;
-            self.queue(XEv::SE(id, eprefix_span), depth, pos);
-            if empty {
-                self.queue(XEv::EE(id, eprefix_span), depth - 1, pos);
-                self.phase = if self.stack.is_empty() {
-                    XPhase::Epilog
-                } else {
-                    XPhase::Content
-                };
-            } else {
-                let prefix = if eprefix_span == (0, 0) {
-                    None
-                } else {
-                    Some(self.ev_buf[eprefix_span.0..eprefix_span.1].into())
-                };
-                self.stack.push(Open {
-                    id,
-                    prefix,
-                    ns_mark: self.ns.len(),
+
+        // Only tags with DTD defaults need space for additional names and values.
+        let defs = self.dtd.attdefs(&input[qname.0..qname.1]);
+        let tag = if defs.is_empty() {
+            input
+        } else {
+            self.tag_buf.clear();
+            self.tag_buf.push_str(&input[start..cursor.i]);
+            qname = (qname.0 - start, qname.1 - start);
+            for AttrSpan { name: n, value: v, .. } in &mut self.raw_attrs {
+                *n = (n.0 - start, n.1 - start);
+                *v = (v.0 - start, v.1 - start);
+            }
+            for d in defs {
+                let Some(value) = &d.default else { continue };
+                if self
+                    .raw_attrs
+                    .iter()
+                    .any(|a| self.tag_buf[a.name.0..a.name.1] == d.name)
+                {
+                    continue;
+                }
+                let a = self.tag_buf.len();
+                self.tag_buf.push_str(&d.name);
+                let b = self.tag_buf.len();
+                self.tag_buf.push_str(value);
+                self.raw_attrs.push(AttrSpan {
+                    name: (a, b),
+                    value: (b, self.tag_buf.len()),
+                    clean: false,
                 });
-                self.phase = XPhase::Content;
             }
-            return Ok(P::Produced);
-        }
+            self.tag_buf.as_str()
+        };
 
-        // Tag with one or more attributes: parse directly from `self.text`.
-        self.raw_attrs.clear();
-        let mut had_space = had_first_space;
-        loop {
-            if !had_space {
-                return Err(xml_err(
-                    "attributes must be separated by white space",
-                )
-                .at(pos));
-            }
-            let nrel = c
-                .name_span()
-                .ok_or_else(|| xml_err("a malformed attribute").at(pos))?;
-            c.ws();
-            if !c.eat("=") {
-                return Err(xml_err("an attribute without a value").at(pos));
-            }
-            c.ws();
-            let vrel = c.quoted_span().ok_or_else(|| {
-                xml_err("an attribute value without quotes").at(pos)
-            })?;
-            let nabs = (base + nrel.0, base + nrel.1);
-            let vabs = (base + vrel.0, base + vrel.1);
-            let name_str = &self.text[nabs.0..nabs.1];
-            if self
-                .raw_attrs
-                .iter()
-                .any(|&(ns, _)| &self.text[ns.0..ns.1] == name_str)
-            {
-                return Err(xml_err("an attribute given twice").at(pos));
-            }
-            self.raw_attrs.push((nabs, vabs));
-            had_space = c.ws();
-            if c.done() {
-                break;
-            }
-        }
-
-        let max_value_chars = limits.get_max_value_chars();
+        let max = limits.get_max_value_chars();
         let ns_mark = self.ns.len();
         self.ns_decls.clear();
         self.plain_attrs.clear();
-        self.norm_open.clear();
-
-        for idx in 0..self.raw_attrs.len() {
-            let (ns, vs) = self.raw_attrs[idx];
-            let raw_bytes = &self.text.as_bytes()[vs.0..vs.1];
-            let val_span = if scan_attr_clean(raw_bytes) {
-                let v_chars = if raw_bytes.len() as u64 <= max_value_chars {
-                    raw_bytes.len() as u64
+        for &AttrSpan { name: ns, value: vs, clean } in &self.raw_attrs {
+            let name_str = &tag[ns.0..ns.1];
+            let raw = &tag[vs.0..vs.1];
+            let (val_span, value) =
+                if clean && defs.is_empty() && self.ents.is_empty() {
+                    (ValSpan::Text(vs.0, vs.1), raw)
                 } else {
-                    raw_bytes
-                        .iter()
-                        .filter(|&&b| (b & 0xC0) != 0x80)
-                        .count() as u64
-                };
-                if v_chars > max_value_chars {
-                    return Err(limit(
-                        "an attribute value longer than max_value_chars",
+                    let a = self.ev_buf.len();
+                    normalize_into(
+                        &self.dtd,
+                        &limits,
+                        &mut self.expanded,
+                        raw,
+                        &mut self.ev_buf,
+                        &mut self.norm_open,
                     )
-                    .at(pos));
-                }
-                ValSpan::Text(vs.0, vs.1)
-            } else {
-                let v_start = self.ev_buf.len();
-                Self::normalize_into(
-                    &self.dtd,
-                    &limits,
-                    &mut self.expanded,
-                    &self.text[vs.0..vs.1],
-                    &mut self.ev_buf,
-                    0,
-                    &mut self.norm_open,
+                    .map_err(|e| e.at(pos))?;
+                    if defs.iter().any(|d| !d.cdata && d.name == name_str) {
+                        let collapsed = self.ev_buf[a..]
+                            .split(' ')
+                            .filter(|x| !x.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        self.ev_buf.truncate(a);
+                        self.ev_buf.push_str(&collapsed);
+                    }
+                    (ValSpan::Ev(a, self.ev_buf.len()), &self.ev_buf[a..])
+                };
+            if value.len() as u64 > max && value.chars().count() as u64 > max {
+                return Err(limit(
+                    "an attribute value longer than max_value_chars",
                 )
-                .map_err(|e| e.at(pos))?;
-                let v_end = self.ev_buf.len();
-                let v_bytes = &self.ev_buf.as_bytes()[v_start..v_end];
-                let v_chars = if v_bytes.len() as u64 <= max_value_chars {
-                    v_bytes.len() as u64
-                } else {
-                    v_bytes
-                        .iter()
-                        .filter(|&&b| (b & 0xC0) != 0x80)
-                        .count() as u64
-                };
-                if v_chars > max_value_chars {
-                    return Err(limit(
-                        "an attribute value longer than max_value_chars",
-                    )
-                    .at(pos));
-                }
-                ValSpan::Ev(v_start, v_end)
-            };
-            let name_str = &self.text[ns.0..ns.1];
+                .at(pos));
+            }
             if name_str == "xmlns" || name_str.starts_with("xmlns:") {
                 let p = if name_str.len() == 5 { "" } else { &name_str[6..] };
-                if !p.is_empty() && !is_ncname(p) {
+                if name_str != "xmlns" && !is_ncname(p) {
                     return Err(xml_err(
                         "a namespace prefix that is not an NCName",
                     )
                     .at(pos));
                 }
                 if p == "xmlns" {
-                    return Err(
-                        xml_err("the xmlns prefix cannot be declared").at(pos),
-                    );
+                    return Err(xml_err(
+                        "the xmlns prefix cannot be declared",
+                    )
+                    .at(pos));
                 }
                 let u_span = match val_span {
                     ValSpan::Ev(a, b) => (a, b),
@@ -2371,9 +2518,10 @@ impl<'g, const N: usize> XmlReader<'g, N> {
                 };
                 let v = &self.ev_buf[u_span.0..u_span.1];
                 if v == XMLNS_NS {
-                    return Err(
-                        xml_err("the xmlns namespace cannot be bound").at(pos),
-                    );
+                    return Err(xml_err(
+                        "the xmlns namespace cannot be bound",
+                    )
+                    .at(pos));
                 }
                 if (p == "xml") != (v == XML_NS) {
                     return Err(xml_err(
@@ -2409,7 +2557,7 @@ impl<'g, const N: usize> XmlReader<'g, N> {
         }
 
         let (eprefix_str, elocal_str) =
-            split_qname(&self.text[qname.0..qname.1]).map_err(|e| e.at(pos))?;
+            split_qname(&tag[qname.0..qname.1]).map_err(|e| e.at(pos))?;
         let eprefix_span = if eprefix_str.is_empty() {
             (0, 0)
         } else {
@@ -2417,31 +2565,23 @@ impl<'g, const N: usize> XmlReader<'g, N> {
             self.ev_buf.push_str(eprefix_str);
             (s, self.ev_buf.len())
         };
-        let (euri_span, u) = if self.ns.is_empty() && eprefix_str.is_empty() {
-            ((0, 0), 0)
-        } else {
-            let euri_str = lookup_ns(&self.ns, eprefix_str)
-                .ok_or_else(|| xml_err("an undeclared prefix").at(pos))?;
-            let span = if euri_str.is_empty() || self.ns_decls.is_empty() {
-                (0, 0)
-            } else {
-                let s = self.ev_buf.len();
-                self.ev_buf.push_str(euri_str);
-                (s, self.ev_buf.len())
-            };
-            let u = lookup_uri_id(&mut self.tables, &mut self.last_uri, euri_str)
-                .map_err(|e| e.at(pos))?;
-            (span, u)
-        };
-        let id =
-            lookup_name_id(&mut self.tables, &mut self.name_cache, u, elocal_str)
-                .map_err(|e| e.at(pos))?;
+        let uri = lookup_ns(&self.ns, eprefix_str)
+            .ok_or_else(|| xml_err("an undeclared prefix").at(pos))?;
+        let u = lookup_uri_id(&mut self.tables, &mut self.last_uri, uri)
+            .map_err(|e| e.at(pos))?;
+        let id = lookup_name_id(
+            &mut self.tables,
+            &mut self.name_cache,
+            u,
+            elocal_str,
+        )
+        .map_err(|e| e.at(pos))?;
 
         self.resolved_attrs.clear();
         for idx in 0..self.plain_attrs.len() {
             let (ns, vs) = self.plain_attrs[idx];
             let (p, l) =
-                split_qname(&self.text[ns.0..ns.1]).map_err(|e| e.at(pos))?;
+                split_qname(&tag[ns.0..ns.1]).map_err(|e| e.at(pos))?;
             let (p_span, au) = if p.is_empty() {
                 ((0, 0), 0)
             } else {
@@ -2450,21 +2590,14 @@ impl<'g, const N: usize> XmlReader<'g, N> {
                 let p_span = (ps, self.ev_buf.len());
                 let uri = lookup_ns(&self.ns, p)
                     .ok_or_else(|| xml_err("an undeclared prefix").at(pos))?;
-                let au = lookup_uri_id(
-                    &mut self.tables,
-                    &mut self.last_uri,
-                    uri,
-                )
-                .map_err(|e| e.at(pos))?;
+                let au =
+                    lookup_uri_id(&mut self.tables, &mut self.last_uri, uri)
+                        .map_err(|e| e.at(pos))?;
                 (p_span, au)
             };
-            let aid = lookup_name_id(
-                &mut self.tables,
-                &mut self.name_cache,
-                au,
-                l,
-            )
-            .map_err(|e| e.at(pos))?;
+            let aid =
+                lookup_name_id(&mut self.tables, &mut self.name_cache, au, l)
+                    .map_err(|e| e.at(pos))?;
             if self.resolved_attrs.iter().any(|&(other, _, _)| other == aid) {
                 return Err(xml_err(
                     "two attributes with the same expanded name",
@@ -2474,453 +2607,63 @@ impl<'g, const N: usize> XmlReader<'g, N> {
             self.resolved_attrs.push((aid, p_span, vs));
         }
 
-        self.adv(end + 1);
+        self.adv(len);
         let depth = self.stack.len() as u32 + 1;
-        self.queue(XEv::SE(id, eprefix_span), depth, pos);
-        if !self.ns_decls.is_empty() {
-            let mut marked = false;
-            for idx in 0..self.ns_decls.len() {
-                let (ps, us) = self.ns_decls[idx];
-                let local = !marked
-                    && self.ev_buf[ps.0..ps.1]
-                        == self.ev_buf[eprefix_span.0..eprefix_span.1]
-                    && self.ev_buf[us.0..us.1]
-                        == self.ev_buf[euri_span.0..euri_span.1];
-                marked |= local;
-                self.queue(XEv::NS(ps, us, local), depth, pos);
-            }
-        }
-        for idx in 0..self.resolved_attrs.len() {
-            let (aid, ps, vs) = self.resolved_attrs[idx];
-            self.queue(XEv::AT(aid, ps, vs), depth, pos);
-        }
+        self.emit(XEv::SE(id, eprefix_span, empty), depth, pos);
         if empty {
             self.ns.truncate(ns_mark);
-            self.queue(XEv::EE(id, eprefix_span), depth - 1, pos);
-            self.phase = if self.stack.is_empty() {
-                XPhase::Epilog
-            } else {
-                XPhase::Content
-            };
-        } else {
-            let prefix = if eprefix_span == (0, 0) {
-                None
-            } else {
-                Some(self.ev_buf[eprefix_span.0..eprefix_span.1].into())
-            };
-            self.stack.push(Open { id, prefix, ns_mark });
-            self.phase = XPhase::Content;
-        }
-        Ok(P::Produced)
-    }
-
-    /// Attribute value normalization (XML 1.0 §3.3.3), with references
-    /// expanded.
-    fn normalize_into(
-        dtd: &Dtd,
-        limits: &Limits,
-        expanded: &mut u64,
-        raw: &str,
-        out: &mut String,
-        depth: u32,
-        open: &mut Vec<String>,
-    ) -> Result<()> {
-        if scan_attr_clean(raw.as_bytes()) {
-            out.push_str(raw);
-            return Ok(());
-        }
-        let mut rest = raw;
-        while !rest.is_empty() {
-            let i =
-                rest.find(['&', '<', '\t', '\n', '\r']).unwrap_or(rest.len());
-            out.push_str(&rest[..i]);
-            rest = &rest[i..];
-            let Some(c) = rest.chars().next() else { break };
-            match c {
-                '<' => return Err(xml_err("< in an attribute value")),
-                '\t' | '\n' | '\r' => {
-                    out.push(' ');
-                    rest = &rest[1..];
-                }
-                _ => {
-                    let end = rest
-                        .find(';')
-                        .ok_or_else(|| xml_err("an unterminated reference"))?;
-                    let body = &rest[1..end];
-                    if let Some(num) = body.strip_prefix('#') {
-                        out.push(char_ref(num)?);
-                    } else if let Some(c) = predefined(body) {
-                        out.push(c);
-                    } else {
-                        match dtd.entity(body) {
-                            Some(Entity::Internal(text)) => {
-                                if open.iter().any(|n| n == body) {
-                                    return Err(xml_err(
-                                        "an entity that refers to itself",
-                                    ));
-                                }
-                                if depth + 1 > limits.get_max_entity_depth() {
-                                    return Err(limit(
-                                        "entities nested deeper than max_entity_depth",
-                                    ));
-                                }
-                                *expanded += text.len() as u64;
-                                if *expanded > limits.get_max_expanded_bytes() {
-                                    return Err(limit(
-                                        "entity expansion beyond max_expanded_bytes",
-                                    ));
-                                }
-                                open.push(body.into());
-                                Self::normalize_into(
-                                    dtd,
-                                    limits,
-                                    expanded,
-                                    text,
-                                    out,
-                                    depth + 1,
-                                    open,
-                                )?;
-                                open.pop();
-                            }
-                            Some(_) => {
-                                return Err(xml_err(
-                                    "an external or unparsed entity in an attribute value",
-                                ));
-                            }
-                            None => {
-                                return Err(xml_err("an undeclared entity"));
-                            }
-                        }
-                    }
-                    rest = &rest[end + 1..];
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn element(
-        &mut self,
-        qname_span: Span,
-        empty: bool,
-        pos: Position,
-    ) -> Result<()> {
-        let limits = self.cfg.limits;
-        if self.stack.len() as u32 + 1 > limits.get_max_depth() {
-            return Err(limit("elements nested deeper than max_depth"));
-        }
-        let max_value_chars = limits.get_max_value_chars();
-        // Fast path: most documents have no ATTLIST declarations.
-        let has_defs = !self.dtd.attlists.is_empty()
-            && !self
-                .dtd
-                .attdefs(&self.tag_buf[qname_span.0..qname_span.1])
-                .is_empty();
-        let defs: Vec<AttDef> = if has_defs {
-            self.dtd
-                .attdefs(&self.tag_buf[qname_span.0..qname_span.1])
-                .to_vec()
-        } else {
-            Vec::new()
-        };
-
-        let ns_mark = self.ns.len();
-        self.ns_decls.clear();
-        self.plain_attrs.clear();
-        self.norm_open.clear();
-
-        // Append default attribute names to `tag_buf` if needed, so every
-        // attribute name is a Span in `tag_buf` and every normalized
-        // value is a Span in `ev_buf`.
-        for d in &defs {
-            if let Some(dv) = &d.default {
-                let present = self.raw_attrs.iter().any(|&(ns, _)| {
-                    &self.tag_buf[ns.0..ns.1] == d.name.as_str()
-                });
-                if !present {
-                    let ns_start = self.tag_buf.len();
-                    self.tag_buf.push_str(&d.name);
-                    let ns = (ns_start, self.tag_buf.len());
-                    let vs_start = self.tag_buf.len();
-                    self.tag_buf.push_str(dv);
-                    let vs = (vs_start, self.tag_buf.len());
-                    self.raw_attrs.push((ns, vs));
-                }
-            }
-        }
-
-        for idx in 0..self.raw_attrs.len() {
-            let (ns, vs) = self.raw_attrs[idx];
-            let v_start = self.ev_buf.len();
-            Self::normalize_into(
-                &self.dtd,
-                &limits,
-                &mut self.expanded,
-                &self.tag_buf[vs.0..vs.1],
-                &mut self.ev_buf,
-                0,
-                &mut self.norm_open,
-            )?;
-            let name_str = &self.tag_buf[ns.0..ns.1];
-            if has_defs && defs.iter().any(|d| d.name == name_str && !d.cdata) {
-                let collapsed = self.ev_buf[v_start..]
-                    .split(' ')
-                    .filter(|x| !x.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                self.ev_buf.truncate(v_start);
-                self.ev_buf.push_str(&collapsed);
-            }
-            let v_end = self.ev_buf.len();
-            let v_bytes = &self.ev_buf.as_bytes()[v_start..v_end];
-            let v_chars = if v_bytes.len() as u64 <= max_value_chars {
-                v_bytes.len() as u64
-            } else {
-                v_bytes.iter().filter(|&&b| (b & 0xC0) != 0x80).count() as u64
-            };
-            if v_chars > max_value_chars {
-                return Err(limit(
-                    "an attribute value longer than max_value_chars",
-                ));
-            }
-            let val_span = (v_start, v_end);
-            if name_str == "xmlns" || name_str.starts_with("xmlns:") {
-                let p = if name_str.len() == 5 { "" } else { &name_str[6..] };
-                if !p.is_empty() && !is_ncname(p) {
-                    return Err(xml_err(
-                        "a namespace prefix that is not an NCName",
-                    ));
-                }
-                if p == "xmlns" {
-                    return Err(xml_err("the xmlns prefix cannot be declared"));
-                }
-                let v = &self.ev_buf[val_span.0..val_span.1];
-                if v == XMLNS_NS {
-                    return Err(xml_err("the xmlns namespace cannot be bound"));
-                }
-                if (p == "xml") != (v == XML_NS) {
-                    return Err(xml_err(
-                        "the xml prefix and its namespace go only with each other",
-                    ));
-                }
-                if !p.is_empty() && v.is_empty() {
-                    return Err(xml_err(
-                        "a prefix cannot be bound to the empty URI",
-                    ));
-                }
-                let p_span = if p.is_empty() {
-                    (0, 0)
-                } else {
-                    let ps = self.ev_buf.len();
-                    self.ev_buf.push_str(p);
-                    (ps, self.ev_buf.len())
-                };
-                self.ns_decls.push((p_span, val_span));
-            } else {
-                self.plain_attrs.push((ns, ValSpan::Ev(val_span.0, val_span.1)));
-            }
-        }
-        if self.plain_attrs.len() as u32 > limits.get_max_attributes() {
-            return Err(limit("more attributes than max_attributes"));
-        }
-        for &(ps, us) in &self.ns_decls {
-            let p = &self.ev_buf[ps.0..ps.1];
-            let u = &self.ev_buf[us.0..us.1];
-            self.ns.push((p.into(), u.into()));
-        }
-
-        let (eprefix_str, elocal_str) =
-            split_qname(&self.tag_buf[qname_span.0..qname_span.1])?;
-        let eprefix_span = if eprefix_str.is_empty() {
-            (0, 0)
-        } else {
-            let s = self.ev_buf.len();
-            self.ev_buf.push_str(eprefix_str);
-            (s, self.ev_buf.len())
-        };
-        let euri_span = {
-            let euri_str = lookup_ns(&self.ns, eprefix_str)
-                .ok_or_else(|| xml_err("an undeclared prefix"))?;
-            if euri_str.is_empty() {
-                (0, 0)
-            } else {
-                let s = self.ev_buf.len();
-                self.ev_buf.push_str(euri_str);
-                (s, self.ev_buf.len())
-            }
-        };
-        let id = {
-            let euri_str = if euri_span == (0, 0) {
-                ""
-            } else {
-                &self.ev_buf[euri_span.0..euri_span.1]
-            };
-            // Local name lives in `tag_buf`; copy via stack or resolve via
-            // index since `add_name_cached` only touches `tables`, `last_uri`,
-            // `name_cache`.
-            let u = if euri_str.is_empty() {
-                0
-            } else if self.last_uri != 0
-                && self.tables.uri_str(self.last_uri) == Some(euri_str)
-            {
-                self.last_uri
-            } else {
-                let u = match self.tables.find_uri_str(euri_str) {
-                    Some(u) => u,
-                    None => self.tables.add_uri(euri_str)?,
-                };
-                self.last_uri = u;
-                u
-            };
-            let slot = name_cache_slot(u, elocal_str.as_bytes());
-            if let Some((_, cid, _)) =
-                self.name_cache[slot].filter(|&(cu, _, clid)| {
-                    cu == u && self.tables.local_str_by_id(clid) == elocal_str
-                })
-            {
-                cid
-            } else {
-                let l = match self
-                    .tables
-                    .global_strings_local(elocal_str)
-                    .and_then(|id| self.tables.find_local(u, id))
-                {
-                    Some(l) => l,
-                    None => self.tables.add_local(u, elocal_str)?,
-                };
-                let nid = NameId { uri: u, local: l };
-                if let Some(lid) = self.tables.local(u, l) {
-                    self.name_cache[slot] = Some((u, nid, lid));
-                }
-                nid
-            }
-        };
-
-        self.resolved_attrs.clear();
-        for idx in 0..self.plain_attrs.len() {
-            let (ns, vs) = self.plain_attrs[idx];
-            let (p, l) = split_qname(&self.tag_buf[ns.0..ns.1])?;
-            let (p_span, u) = if p.is_empty() {
-                ((0, 0), 0)
-            } else {
-                let ps = self.ev_buf.len();
-                self.ev_buf.push_str(p);
-                let p_span = (ps, self.ev_buf.len());
-                let uri = lookup_ns(&self.ns, p)
-                    .ok_or_else(|| xml_err("an undeclared prefix"))?;
-                let u = if self.last_uri != 0
-                    && self.tables.uri_str(self.last_uri) == Some(uri)
-                {
-                    self.last_uri
-                } else {
-                    let u = match self.tables.find_uri_str(uri) {
-                        Some(u) => u,
-                        None => self.tables.add_uri(uri)?,
-                    };
-                    self.last_uri = u;
-                    u
-                };
-                (p_span, u)
-            };
-            let slot = name_cache_slot(u, l.as_bytes());
-            let aid = if let Some((_, cid, _)) =
-                self.name_cache[slot].filter(|&(cu, _, clid)| {
-                    cu == u && self.tables.local_str_by_id(clid) == l
-                })
-            {
-                cid
-            } else {
-                let loc = match self
-                    .tables
-                    .global_strings_local(l)
-                    .and_then(|id| self.tables.find_local(u, id))
-                {
-                    Some(loc) => loc,
-                    None => self.tables.add_local(u, l)?,
-                };
-                let nid = NameId { uri: u, local: loc };
-                if let Some(lid) = self.tables.local(u, loc) {
-                    self.name_cache[slot] = Some((u, nid, lid));
-                }
-                nid
-            };
-            if self.resolved_attrs.iter().any(|&(other, _, _)| other == aid) {
-                return Err(xml_err(
-                    "two attributes with the same expanded name",
-                ));
-            }
-            self.resolved_attrs.push((aid, p_span, vs));
-        }
-
-        let depth = self.stack.len() as u32 + 1;
-        self.queue(XEv::SE(id, eprefix_span), depth, pos);
-        if !self.ns_decls.is_empty() {
-            let mut marked = false;
-            for idx in 0..self.ns_decls.len() {
-                let (ps, us) = self.ns_decls[idx];
-                let local = !marked
-                    && self.ev_buf[ps.0..ps.1]
-                        == self.ev_buf[eprefix_span.0..eprefix_span.1]
-                    && self.ev_buf[us.0..us.1]
-                        == self.ev_buf[euri_span.0..euri_span.1];
-                marked |= local;
-                self.queue(XEv::NS(ps, us, local), depth, pos);
-            }
-        }
-        for idx in 0..self.resolved_attrs.len() {
-            let (aid, ps, vs) = self.resolved_attrs[idx];
-            self.queue(XEv::AT(aid, ps, vs), depth, pos);
-        }
-        if empty {
-            self.ns.truncate(ns_mark);
-            self.queue(XEv::EE(id, eprefix_span), depth - 1, pos);
-            if self.stack.is_empty() {
-                self.phase = XPhase::Epilog;
-            } else {
-                self.phase = XPhase::Content;
-            }
         } else {
             let ep = &self.ev_buf[eprefix_span.0..eprefix_span.1];
             let prefix = (!ep.is_empty()).then(|| ep.into());
             self.stack.push(Open { id, prefix, ns_mark });
-            self.phase = XPhase::Content;
         }
-        Ok(())
+        self.phase = if self.stack.is_empty() {
+            XPhase::Epilog
+        } else {
+            XPhase::Content
+        };
+        Ok(P::Produced)
     }
 
     fn end_tag(&mut self) -> Result<P> {
         let pos = self.pos_now();
-        let end = match self.tag_end().map_err(|e| e.at(pos))? {
-            Ok(e) => e,
-            Err(p) => return Ok(p),
-        };
+        if self.partial_tag.is_some() {
+            if let Err(p) = self.tag_end().map_err(|e| e.at(pos))? {
+                return Ok(p);
+            }
+        }
         let open = self.stack.last().ok_or_else(|| {
             xml_err("an end tag with no element open").at(pos)
         })?;
+        let local =
+            self.tables.local_str(open.id.uri, open.id.local).unwrap_or("");
         let (s, _) = self.peek();
-        let name = if end > 2
-            && !matches!(s.as_bytes()[end - 1], b' ' | b'\t' | b'\n' | b'\r')
-        {
-            &s[2..end]
-        } else {
-            s[2..end].trim_end_matches(is_space)
+        let spelling = &s[2..];
+        let tail = match &open.prefix {
+            None => Some(spelling),
+            Some(p) => spelling
+                .strip_prefix(p.as_ref())
+                .and_then(|s| s.strip_prefix(':')),
         };
-        let local = self
-            .tables
-            .local_str(open.id.uri, open.id.local)
-            .unwrap_or("");
-        let matches = match &open.prefix {
-            None => name == local,
-            Some(p) => {
-                name.split_once(':') == Some((p.as_ref(), local))
+        let end = tail.and_then(|s| s.strip_prefix(local)).and_then(|tail| {
+            let tail = tail.trim_start_matches(is_space);
+            tail.starts_with('>').then(|| s.len() - tail.len())
+        });
+        let end = match end {
+            Some(end) => {
+                self.partial_tag = None;
+                end
             }
+            None => match self.tag_end().map_err(|e| e.at(pos))? {
+                Ok(_) => {
+                    return Err(xml_err(
+                        "an end tag that does not match the start tag",
+                    )
+                    .at(pos));
+                }
+                Err(p) => return Ok(p),
+            },
         };
-        if !matches {
-            return Err(xml_err(
-                "an end tag that does not match the start tag",
-            )
-            .at(pos));
-        }
         if let Some(e) = self.ents.last() {
             if self.stack.len() <= e.depth {
                 return Err(xml_err(
@@ -2936,11 +2679,7 @@ impl<'g, const N: usize> XmlReader<'g, N> {
             Some(p) => self.push_ev_str(p),
             None => (0, 0),
         };
-        self.queue(
-            XEv::EE(open.id, p_span),
-            self.stack.len() as u32,
-            pos,
-        );
+        self.emit(XEv::EE(open.id, p_span), self.stack.len() as u32, pos);
         if self.stack.is_empty() {
             self.phase = XPhase::Epilog;
         }
@@ -3040,7 +2779,7 @@ impl<'g, const N: usize> XmlReader<'g, N> {
             let ps = self.push_ev_str(&public);
             let ss = self.push_ev_str(&system);
             let ts = self.push_ev_str(&text);
-            self.queue(XEv::DT(ns, ps, ss, ts), 0, pos);
+            self.emit(XEv::DT(ns, ps, ss, ts), 0, pos);
             return Ok(P::Produced);
         }
         Ok(P::Again)
@@ -3205,97 +2944,116 @@ impl<'g, const N: usize> XmlReader<'g, N> {
         }
     }
 
-    fn step<'g2>(&'g2 mut self) -> Result<Step<'g2>> {
+    #[inline]
+    fn prepare(&mut self) -> Result<Option<crate::Status>> {
         if self.poisoned {
             return Err(Error::new(
                 ErrorKind::State,
                 "the reader is poisoned by an earlier error",
             ));
         }
-        if self.queue.is_empty() {
-            if self.chars_ready {
-                self.chars.clear();
-                self.chars_ready = false;
-            }
-            self.ev_buf.clear();
+        if !matches!(self.pending, XEv::None) {
+            return Ok(None);
+        }
+        if self.chars_ready {
+            self.chars.clear();
+            self.chars_ready = false;
+        }
+        self.ev_buf.clear();
+        if self.phase == XPhase::Done {
+            return Ok(Some(crate::Status::End));
+        }
+        if !self.started {
+            self.started = true;
+            self.emit(XEv::SD, 0, self.pos_now());
+            return Ok(None);
+        }
+        if !self.ring.is_empty() || self.pending_cr {
             self.compact_text();
-            if self.phase == XPhase::Done {
-                if self.ended {
-                    self.current = None;
-                    return Ok(Step::End);
-                }
-                return Ok(Step::NeedInput);
-            }
-            if !self.started {
-                self.started = true;
-                let pos = self.pos_now();
-                self.queue(XEv::SD, 0, pos);
-            } else {
-                self.decode_input();
-                match self.produce() {
-                    Ok(true) => {}
-                    Ok(false) => return Ok(Step::NeedInput),
-                    Err(e) => {
-                        self.poisoned = true;
-                        return Err(if e.position() == Position::default() {
-                            e.at(self.pos_now())
-                        } else {
-                            e
-                        });
-                    }
-                }
-                if self.queue.is_empty() {
-                    return if self.phase == XPhase::Done && self.ended {
-                        Ok(Step::End)
-                    } else {
-                        Ok(Step::NeedInput)
-                    };
-                }
+            self.decode_input();
+        }
+        match self.produce() {
+            Ok(true) => Ok(None),
+            Ok(false) => Ok(Some(crate::Status::NeedInput)),
+            Err(e) => {
+                self.poisoned = true;
+                Err(if e.position() == Position::default() {
+                    e.at(self.pos_now())
+                } else {
+                    e
+                })
             }
         }
-        let (ev, meta) = self.queue.pop_front().expect("not empty");
-        self.current = Some(ev);
-        self.events += 1;
-        let this: &Self = self;
-        let ev_str = |s: Span| -> &'g2 str { &this.ev_buf[s.0..s.1] };
-        let val_str = |v: ValSpan| -> &'g2 str {
-            match v {
-                ValSpan::Text(a, b) => &this.text[a..b],
-                ValSpan::Ev(a, b) => &this.ev_buf[a..b],
+    }
+
+    fn step(&mut self) -> Result<Step<'_>> {
+        if let Some(status) = self.prepare()? {
+            return Ok(match status {
+                crate::Status::End => Step::End,
+                crate::Status::NeedInput => Step::NeedInput,
+            });
+        }
+        let meta = self.meta;
+        Ok(Step::Event(self.take_event(), meta))
+    }
+
+    #[inline(always)]
+    fn take_event(&mut self) -> Event<'_> {
+        if let XEv::SE(id, prefix, empty) = self.pending {
+            let i = self.field;
+            let declarations = self.ns_decls.len();
+            if i == declarations + self.resolved_attrs.len() {
+                self.finish_tag(id, prefix, empty);
+            } else {
+                self.events += 1;
+                self.field += 1;
             }
-        };
-        let name = |id: NameId, prefix: Span| -> Name<'g2> {
-            xname(&this.tables, id, ev_str(prefix))
-        };
-        let ev = match this.current.as_ref().expect("set above") {
+            if i > declarations {
+                let (aid, p, v) = self.resolved_attrs[i - declarations - 1];
+                let name = xname(&self.tables, aid, &self.ev_buf[p.0..p.1]);
+                let value = match v {
+                    ValSpan::Text(a, b) => &self.text[a..b],
+                    ValSpan::Ev(a, b) => &self.ev_buf[a..b],
+                };
+                return Event::Attribute(name, Value::Str(value));
+            }
+            let name =
+                xname(&self.tables, id, &self.ev_buf[prefix.0..prefix.1]);
+            return if i == 0 {
+                Event::StartElement(name)
+            } else {
+                Event::Namespace(
+                    self.tag(name).namespace(self.ns_decls[i - 1]),
+                )
+            };
+        }
+        self.events += 1;
+        let text = |s: Span| &self.ev_buf[s.0..s.1];
+        let result = match self.pending {
             XEv::SD => Event::StartDocument,
             XEv::ED => Event::EndDocument,
-            XEv::SE(id, p) => Event::StartElement(name(*id, *p)),
-            XEv::EE(id, p) => Event::EndElement(name(*id, *p)),
-            XEv::AT(id, p, v) => {
-                Event::Attribute(name(*id, *p), Value::Str(val_str(*v)))
+            XEv::EE(id, p) => {
+                Event::EndElement(xname(&self.tables, id, text(p)))
             }
-            XEv::NS(p, u, l) => Event::Namespace(NsDecl {
-                prefix: ev_str(*p),
-                uri: ev_str(*u),
-                local_element_ns: *l,
-            }),
-            XEv::CH => Event::Characters(Value::Str(&this.chars)),
-            XEv::Text(s) => Event::Characters(Value::Str(&this.text[s.0..s.1])),
-            XEv::CM(s) => Event::Comment(ev_str(*s)),
-            XEv::PI(t, d) => Event::ProcessingInstruction {
-                target: ev_str(*t),
-                data: ev_str(*d),
-            },
+            XEv::CH => Event::Characters(Value::Str(&self.chars)),
+            XEv::Text((a, b)) => {
+                Event::Characters(Value::Str(&self.text[a..b]))
+            }
+            XEv::CM(s) => Event::Comment(text(s)),
+            XEv::PI(t, d) => {
+                Event::ProcessingInstruction { target: text(t), data: text(d) }
+            }
             XEv::DT(n, p, s, t) => Event::Doctype(Doctype {
-                name: ev_str(*n),
-                public_id: ev_str(*p),
-                system_id: ev_str(*s),
-                text: ev_str(*t),
+                name: text(n),
+                public_id: text(p),
+                system_id: text(s),
+                text: text(t),
             }),
-            XEv::ER(n) => Event::EntityReference(ev_str(*n)),
+            XEv::ER(n) => Event::EntityReference(text(n)),
+            XEv::SE(..) | XEv::None => unreachable!(),
         };
-        Ok(Step::Event(ev, meta))
+        self.pending = XEv::None;
+        result
     }
 }
 
@@ -3308,10 +3066,9 @@ fn xname<'a>(
     let n = Name::new(u, l);
     let n = if prefix.is_empty() { n } else { n.with_prefix(prefix) };
     match (uid, lid) {
-        (Some(uri), Some(local)) => {
-            n.with_ids(Some(id), Some(GlobalName { uri, local }))
-                .with_pool(t.global_ref())
-        }
+        (Some(uri), Some(local)) => n
+            .with_ids(Some(id), Some(GlobalName { uri, local }))
+            .with_pool(t.global_ref()),
         _ => n.with_ids(Some(id), None),
     }
 }

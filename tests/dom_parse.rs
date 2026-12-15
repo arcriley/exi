@@ -279,6 +279,9 @@ const LEFT: &[&str] = &[
     "<a xmlns:p=''/>",
     "<a b='<'/>",
     "<a b=1/>",
+    "<a xmlns:='u'/>",
+    "<a xmlns:p='u' xmlns:p='v'/>",
+    "<?a:b x?><a/>",
     "<a b='1'c='2'/>",
     "<a/ >",
     "<a><!-- -- --></a>",
@@ -414,6 +417,8 @@ fn limits_read_the_same() {
         (&deep, exi::Limits::new().max_depth(5)),
         (&wide, exi::Limits::new().max_attributes(5)),
         (&wide, exi::Limits::new().max_attributes(6)),
+        (&wide, exi::Limits::new().max_names(2)),
+        (&wide, exi::Limits::new().max_string_table_bytes(3)),
         (&long, exi::Limits::new().max_value_chars(39)),
         (&long, exi::Limits::new().max_value_chars(40)),
     ] {

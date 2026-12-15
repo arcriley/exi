@@ -828,16 +828,12 @@ impl<'g> Document<'g> {
             if rest.is_empty() {
                 x.end_input();
             }
-            loop {
-                // Adjacent text events join into one text node.
-                match x.next()? {
-                    Step::Event(e, meta) if opts.lines => {
-                        b.event_at(&e, Some(&meta))?
-                    }
-                    Step::Event(e, _) => b.event(&e)?,
-                    Step::NeedInput => break,
-                    Step::End => return b.finish(),
-                }
+            // Adjacent text events join into one text node.
+            let status = x.visit(|ev, meta| {
+                b.event_at(ev, opts.lines.then_some(meta))
+            })?;
+            if status == crate::Status::End {
+                return b.finish();
             }
         }
     }

@@ -1,0 +1,6 @@
+include Cargo.toml Cargo.lock
+recursive-include src *.rs
+recursive-include python *.h *.c
+recursive-include schemas *.exig *.xsd
+recursive-include benches *.rs
+recursive-include tests/python *.py

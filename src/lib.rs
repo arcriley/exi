@@ -135,6 +135,8 @@ mod lexical;
 pub mod limits;
 pub mod name;
 pub mod options;
+#[cfg(feature = "python")]
+mod python;
 pub mod reader;
 pub mod stream;
 pub mod strings;

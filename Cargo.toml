@@ -44,6 +44,8 @@ xsd = ["xml"]
 infer = ["xsd"]
 # Layer 2: the document tree, after libxml2 (exi::dom).
 dom = []
+# CPython SAX and DOM extension (built by setuptools).
+python = ["std", "dom", "xml", "xsd", "exig", "bit-packed"]
 # HTML pages as EXI (exi::html): events from any markup5ever tree, and HTML text out.
 html = ["std", "xml", "dep:markup5ever"]
 # HTML text in, parsed as browsers do.

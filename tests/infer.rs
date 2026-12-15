@@ -468,3 +468,38 @@ fn adding_examples_widens_values_and_relaxes_presence() {
         }
     }
 }
+
+#[cfg(all(feature = "dom", feature = "exig"))]
+#[test]
+fn learn_dom_from_chunks_and_encode_with_reloaded_exig() -> exi::Result<()> {
+    use exi::dom::{Document, LearningDocumentBuilder, XmlParseOptions};
+
+    let xml = br#"<feed xmlns="urn:f"><value unit="V">21</value><value unit="A">7</value></feed>"#;
+    let strings = GlobalStrings::new(GlobalConfig::new())?;
+    let empty = GrammarSet::schemaless();
+    let initial = empty.attach(&strings)?;
+    let mut reader: XmlReader = XmlReader::new(XmlConfig::new(), &initial);
+    let mut builder = LearningDocumentBuilder::new(&strings);
+    for part in xml.chunks(3) {
+        assert_eq!(reader.feed(part), part.len());
+        assert_eq!(exi::transcode(&mut reader, &mut builder)?, exi::Status::NeedInput);
+    }
+    reader.end_input();
+    assert_eq!(exi::transcode(&mut reader, &mut builder)?, exi::Status::End);
+    let (doc, learned) = builder.finish()?;
+    let opts = XmlParseOptions::new();
+    let (_, from_slice) = Document::parse_xml_learning(&strings, xml, &opts)?;
+    assert_eq!(learned.digest()?, from_slice.digest()?);
+
+    let restored = GrammarSet::from_exig(&learned.to_exig()?)?;
+    let output_pool = GlobalStrings::new(GlobalConfig::new())?;
+    let g = restored.attach(&output_pool)?;
+    let seeded = Document::parse_xml_with_grammars(&g, xml, &opts)?;
+    assert_eq!(seeded.to_xml()?, doc.to_xml()?);
+    let options = Options::builder().coding(Coding::ByteAligned).strict(true).build()?;
+    let mut writer = Writer::new(Vec::new(), WriterConfig::new(options, &g))?;
+    doc.write(&mut writer)?;
+    let bytes = writer.into_sink();
+    assert_eq!(essence(exi_events(&g, &bytes)), essence(xml_events(&initial, xml)));
+    Ok(())
+}

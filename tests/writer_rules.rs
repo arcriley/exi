@@ -135,3 +135,99 @@ fn untyped_values_and_early_ends_are_counted() -> exi::Result<()> {
     assert_eq!(w.deviations().unwrap().total(), 0);
     Ok(())
 }
+
+#[test]
+fn complete_tag_matches_individual_events() -> exi::Result<()> {
+    use exi::{Event, Name, NsDecl, Preserve, Value};
+    let pool = GlobalStrings::new(GlobalConfig::new())?;
+    let schema = complex();
+    let g = schema.attach(&pool)?;
+    let name = Name::new(C, "shape").with_prefix("c");
+    let ns = NsDecl { prefix: "c", uri: C, local_element_ns: true };
+    for (strict, canonical, preserve) in [
+        (false, false, Preserve::empty()),
+        (true, false, Preserve::empty()),
+        (false, true, Preserve::empty()),
+        (false, false, Preserve::PREFIXES),
+    ] {
+        let opts = Options::builder()
+            .coding(Coding::ByteAligned)
+            .strict(strict)
+            .preserve(preserve)
+            .build()?;
+        for reversed in [false, true] {
+            let mut attrs = [
+                (Name::local("id"), Value::Str("a")),
+                (Name::local("zlast"), Value::Str("z")),
+            ];
+            if reversed {
+                attrs.reverse();
+            }
+            let encode = |grouped| -> exi::Result<Vec<u8>> {
+                let mut w = Writer::new(
+                    Vec::new(),
+                    WriterConfig::new(opts.clone(), &g).canonical(canonical),
+                )?;
+                if grouped {
+                    w.write_tag(name, &[ns], &attrs)?;
+                } else {
+                    w.event(&Event::StartElement(name))?;
+                    w.event(&Event::Namespace(ns))?;
+                    for (n, v) in attrs {
+                        w.event(&Event::Attribute(n, v))?;
+                    }
+                }
+                w.start_element(Name::new(C, "name").with_prefix("c"))?;
+                w.text("example")?;
+                w.end_element()?;
+                w.end_element()?;
+                w.end_document()?;
+                Ok(w.into_sink())
+            };
+            assert_eq!(encode(true)?, encode(false)?);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn complete_tag_applies_typed_xsi_type_before_derived_attributes()
+-> exi::Result<()> {
+    use exi::{Event, Name, Value};
+    let pool = GlobalStrings::new(GlobalConfig::new())?;
+    let schema = complex();
+    let g = schema.attach(&pool)?;
+    let xsi = "http://www.w3.org/2001/XMLSchema-instance";
+    let attrs = [
+        (Name::local("kind"), Value::Str("mid")),
+        (Name::new(xsi, "type"), Value::QName(Name::new(C, "Derived"))),
+    ];
+    for strict in [false, true] {
+        let encode = |grouped| -> exi::Result<Vec<u8>> {
+            let mut w = Writer::new(
+                Vec::new(),
+                WriterConfig::new(options(strict), &g),
+            )?;
+            let shape = Name::new(C, "shape");
+            if grouped {
+                w.write_tag(shape, &[], &attrs)?;
+            } else {
+                w.start_element(shape)?;
+                for (n, v) in attrs {
+                    w.event(&Event::Attribute(n, v))?;
+                }
+            }
+            w.start_element((C, "name"))?;
+            w.text("one")?;
+            w.end_element()?;
+            w.start_element((C, "extra"))?;
+            w.text(9i64)?;
+            w.end_element()?;
+            w.end_element()?;
+            w.end_document()?;
+            Ok(w.into_sink())
+        };
+        assert_eq!(encode(true)?, encode(false)?);
+    }
+    Ok(())
+}

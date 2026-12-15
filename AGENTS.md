@@ -93,6 +93,7 @@ Defaults: `std`, `xml`, `bit-packed`, `compression`, `exig`.
 | `xsd` | XSD compiler |
 | `infer` | Schema inference (implies `xsd`) |
 | `dom` | Layer 2 tree |
+| `python` | CPython bindings for `exi.sax` and `exi.dom` in `src/python/`, with a C adapter in `python/`. Install with `python -m pip install .` and run `python -m pytest tests/python` |
 | `html`, `html5ever`, `xhtml5` | HTML input, HTML text parsing, XHTML5 profile grammars |
 | `capi` | C ABI (implies `std`, `xml`, `dom`, `exig`) |
 
@@ -310,8 +311,7 @@ Open questions:
 
 These have not been discussed in depth. Ask Arc before starting any of them.
 
-- Python bindings, including `xml.parsers.exi`. Arc writes Python extension modules in
-  Rust through the CPython C API, not PyO3.
+- Standard library integration as `xml.parsers.exi`. The standalone `exi` bindings use Rust and the CPython C API.
 - MicroPython bindings.
 - Lua bindings.
 - nodetree (layer 3) on top of layer 2. nodetree is a separate project.

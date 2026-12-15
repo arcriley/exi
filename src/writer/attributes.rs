@@ -22,6 +22,15 @@ use crate::name::Name;
 use crate::value::{OwnedValue, Value};
 use crate::{ErrorKind, NameId, OwnedName, Result};
 
+pub(super) fn attr_order(name: Name<'_>) -> (u8, &str, &str) {
+    let priority = match (name.uri(), name.local_name()) {
+        (XSI_NS, "type") => 0,
+        (XSI_NS, "nil") => 1,
+        _ => 2,
+    };
+    (priority, name.local_name(), name.uri())
+}
+
 impl<S: Sink> Writer<'_, S> {
     fn resolve_qname(&self, text: &str) -> Option<OwnedName> {
         let text = text.trim();
@@ -439,15 +448,8 @@ impl<S: Sink> Writer<'_, S> {
         // too (EXIficient does; any order is valid in built-in
         // grammars).
         if self.st.schema.is_some() || self.cfg.canonical {
-            let priority = |n: &OwnedName| {
-                match (&*n.uri, &*n.local) {
-                    (XSI_NS, "type") => 0,
-                    (XSI_NS, "nil") => 1,
-                    _ => 2,
-                }
-            };
             p.attrs.sort_by(|(a, _), (b, _)| {
-                (priority(a), &a.local, &a.uri).cmp(&(priority(b), &b.local, &b.uri))
+                attr_order(a.as_name()).cmp(&attr_order(b.as_name()))
             });
         }
         for (n, v) in &p.attrs {

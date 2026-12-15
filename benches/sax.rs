@@ -21,8 +21,15 @@
 //! counts must agree across parsers or the bench stops: they show that every
 //! parser did the same work.
 //!
-//! Writes `target/bench/sax.csv` and `target/bench/sax.meta`.
+//! Pass `--router` to measure routing top-level stanzas from the generated XMPP sessions.
+//! Use `--features infer -- --exi-router` for XMPP stanza encoding and routing from frames and continuous streams.
+//! The counting benchmark writes `target/bench/sax.csv` and `target/bench/sax.meta`.
 
+#[path = "sax/router.rs"]
+mod router;
+#[cfg(all(feature = "infer", feature = "bit-packed"))]
+#[path = "sax/exi_router.rs"]
+mod exi_router;
 mod common;
 
 use std::ffi::{CStr, c_char, c_int, c_void};
@@ -205,6 +212,9 @@ struct Sax {
 }
 
 struct LibXml2 {
+    push_new: unsafe extern "C" fn(*mut Sax, *mut c_void, *const c_char, c_int, *const c_char) -> *mut c_void,
+    chunk: unsafe extern "C" fn(*mut c_void, *const c_char, c_int, c_int) -> c_int,
+    free: unsafe extern "C" fn(*mut c_void),
     version: String,
     sax_version: unsafe extern "C" fn(*mut Sax, c_int) -> c_int,
     parse: unsafe extern "C" fn(*mut Sax, *mut c_void, *const c_char, c_int) -> c_int,
@@ -257,6 +267,9 @@ impl LibXml2 {
             init();
             Some(Self {
                 version,
+                push_new: sym(h, c"xmlCreatePushParserCtxt")?,
+                chunk: sym(h, c"xmlParseChunk")?,
+                free: sym(h, c"xmlFreeParserCtxt")?,
                 sax_version: sym(h, c"xmlSAXVersion")?,
                 parse: sym(h, c"xmlSAXUserParseMemory")?,
             })
@@ -387,6 +400,13 @@ fn main() {
         Timing { warmup: Duration::from_millis(150), window: Duration::from_millis(100), samples: 11 }
     };
 
+    if std::env::args().any(|a| a == "--exi-router") {
+        #[cfg(all(feature = "infer", feature = "bit-packed"))]
+        return exi_router::bench(&t);
+        #[cfg(not(all(feature = "infer", feature = "bit-packed")))]
+        panic!("--exi-router requires infer and bit-packed");
+    }
+
     let expat = Expat::load();
     let xml2 = LibXml2::load();
     match &expat {
@@ -401,6 +421,11 @@ fn main() {
     let strings = GlobalStrings::new(GlobalConfig::new()).unwrap();
     let schemaless = GrammarSet::schemaless();
     let g = schemaless.attach(&strings).unwrap();
+
+    if std::env::args().any(|a| a == "--router") {
+        router::bench(&g, xml2.as_ref().expect("router comparison needs libxml2"), &t);
+        return;
+    }
 
     let mut csv = String::from(
         "document,parser,input_octets,elements,attributes,runs_per_sample,samples,\

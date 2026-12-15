@@ -784,6 +784,7 @@ pub struct Writer<'g, S: Sink> {
     /// events wait.
     pending: Option<Pending>,
     spare_attrs: Vec<(OwnedName, OwnedValue)>,
+    tag_order: Vec<usize>,
     /// The innermost open element has had no content yet: attributes
     /// may still come.
     in_start: bool,
@@ -947,6 +948,7 @@ impl<'g, S: Sink> Writer<'g, S> {
             poisoned: false,
             pending: None,
             spare_attrs: Vec::new(),
+            tag_order: Vec::new(),
             in_start: false,
             unmarked: None,
             bindings: Vec::new(),
@@ -1652,6 +1654,71 @@ impl<'g, S: Sink> Writer<'g, S> {
             )?;
         self.st.check_depth()?;
         Ok((term, code))
+    }
+
+    /// Supplies one complete opening tag with namespace declarations
+    /// and typed attributes. Borrows the fields for this call. The
+    /// writer orders attributes for its destination grammar and keeps
+    /// typed values. A failure after writing part of the tag poisons
+    /// the writer.
+    ///
+    /// ```
+    /// use exi::{Coding, EventSink, Name, Options, Value, Writer, WriterConfig};
+    /// # use exi::{grammar::GrammarSet, strings::{GlobalConfig, GlobalStrings}};
+    /// # let pool = GlobalStrings::new(GlobalConfig::new())?;
+    /// # let set = GrammarSet::schemaless();
+    /// # let g = set.attach(&pool)?;
+    /// let opts = Options::builder().coding(Coding::ByteAligned).build()?;
+    /// let mut w = Writer::new(Vec::new(), WriterConfig::new(opts, &g))?;
+    /// w.write_tag(Name::local("reading"), &[], &[(Name::local("id"), Value::Int(7))])?;
+    /// w.end_element()?;
+    /// w.end_document()?;
+    /// # Ok::<(), exi::Error>(())
+    /// ```
+    pub fn write_tag(
+        &mut self,
+        name: Name<'_>,
+        namespaces: &[NsDecl<'_>],
+        attrs: &[(Name<'_>, Value<'_>)],
+    ) -> Result<()> {
+        self.event(&Event::StartElement(name))?;
+        for ns in namespaces {
+            self.event(&Event::Namespace(*ns))?;
+        }
+        if self.cfg.canonical
+            || self.cfg.options.strict()
+            || self.cfg.options.self_contained()
+            || self.st.prefixes()
+            || attrs.iter().any(|(n, _)| is_xmlns(*n).is_some())
+        {
+            for (n, v) in attrs {
+                self.event(&Event::Attribute(*n, *v))?;
+            }
+            if !self.cfg.options.self_contained() {
+                self.commit()?;
+            }
+            return Ok(());
+        }
+
+        self.commit()?;
+        let sort = self.st.schema.is_some()
+            && !attrs.is_sorted_by_key(|(n, _)| attributes::attr_order(*n));
+        if sort {
+            self.tag_order.clear();
+            self.tag_order.extend(0..attrs.len());
+            self.tag_order.sort_unstable_by_key(|&i| {
+                (attributes::attr_order(attrs[i].0), i)
+            });
+        }
+        for i in 0..attrs.len() {
+            let (n, v) = &attrs[if sort { self.tag_order[i] } else { i }];
+            self.events += 1;
+            if let Err(e) = self.write_attr(*n, v) {
+                self.poisoned = true;
+                return Err(e);
+            }
+        }
+        Ok(())
     }
 
     /// The HTML parser has the whole tag and supplies its attributes

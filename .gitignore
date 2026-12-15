@@ -4,3 +4,8 @@
 /fixtures/jars
 /xep-*.xml
 /fixtures/w3c
+/build/
+/dist/
+/*.egg-info/
+/exi*.so
+__pycache__/

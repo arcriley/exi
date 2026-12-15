@@ -673,6 +673,94 @@ impl EventSink for DocumentBuilder<'_> {
     }
 }
 
+/// Builds a DOM and learns its grammar from the same stream of XML events.
+/// Finish after the reader delivers the end of the document.
+///
+/// ```
+/// use exi::{dom::LearningDocumentBuilder, strings::{GlobalConfig, GlobalStrings}};
+/// use exi::{Event, EventSink};
+/// let strings = GlobalStrings::new(GlobalConfig::new())?;
+/// let mut builder = LearningDocumentBuilder::new(&strings);
+/// builder.event(&Event::StartDocument)?;
+/// builder.start_element("reading")?;
+/// builder.text("42")?;
+/// builder.end_element()?;
+/// builder.event(&Event::EndDocument)?;
+/// let (doc, set) = builder.finish()?;
+/// assert_eq!(doc.content(doc.root().unwrap()), "42");
+/// assert!(set.name_id("", "reading").is_some());
+/// # Ok::<(), exi::Error>(())
+/// ```
+#[cfg(feature = "infer")]
+pub struct LearningDocumentBuilder<'g> {
+    tree: DocumentBuilder<'g>,
+    schema: crate::infer::SchemaInference,
+}
+
+#[cfg(feature = "infer")]
+impl<'g> LearningDocumentBuilder<'g> {
+    /// Starts an empty tree and schema.
+    ///
+    /// ```
+    /// use exi::{dom::LearningDocumentBuilder, strings::{GlobalConfig, GlobalStrings}};
+    /// let strings = GlobalStrings::new(GlobalConfig::new())?;
+    /// let builder = LearningDocumentBuilder::new(&strings);
+    /// assert!(builder.finish().is_err());
+    /// # Ok::<(), exi::Error>(())
+    /// ```
+    pub fn new(strings: &'g GlobalStrings) -> Self {
+        Self {
+            tree: DocumentBuilder::new(strings),
+            schema: crate::infer::SchemaInference::new(),
+        }
+    }
+
+    /// Accepts a reader event and its source position. Discard the builder
+    /// if the reader or either event consumer returns an error.
+    ///
+    /// ```
+    /// use exi::{dom::LearningDocumentBuilder, Event, EventMeta, Name};
+    /// # use exi::strings::{GlobalConfig, GlobalStrings};
+    /// # let strings = GlobalStrings::new(GlobalConfig::new())?;
+    /// let mut builder = LearningDocumentBuilder::new(&strings);
+    /// builder.event_at(&Event::StartElement(Name::local("root")), Some(&EventMeta::default()))?;
+    /// # Ok::<(), exi::Error>(())
+    /// ```
+    pub fn event_at(
+        &mut self,
+        ev: &Event<'_>,
+        meta: Option<&EventMeta>,
+    ) -> Result<()> {
+        self.tree.event_at(ev, meta)?;
+        self.schema.event(ev)
+    }
+
+    /// Finishes the tree and compiles the observed schema for EXI encoding.
+    ///
+    /// ```
+    /// use exi::{dom::LearningDocumentBuilder, Event, EventSink};
+    /// # use exi::strings::{GlobalConfig, GlobalStrings};
+    /// # let strings = GlobalStrings::new(GlobalConfig::new())?;
+    /// let mut builder = LearningDocumentBuilder::new(&strings);
+    /// builder.start_element("log")?;
+    /// builder.end_element()?;
+    /// builder.event(&Event::EndDocument)?;
+    /// let (_, set) = builder.finish()?;
+    /// assert!(set.is_schema_informed());
+    /// # Ok::<(), exi::Error>(())
+    /// ```
+    pub fn finish(self) -> Result<(Document<'g>, crate::grammar::GrammarSet)> {
+        Ok((self.tree.finish()?, self.schema.grammars()?))
+    }
+}
+
+#[cfg(feature = "infer")]
+impl EventSink for LearningDocumentBuilder<'_> {
+    fn event(&mut self, ev: &Event<'_>) -> Result<()> {
+        self.event_at(ev, None)
+    }
+}
+
 impl<'g> Document<'g> {
     /// A document from every event of `source` (`xmlReadMemory` for any
     /// layer 1 reader: XML text, EXI, or your own). The source must
@@ -810,17 +898,106 @@ impl<'g> Document<'g> {
         opts: &XmlParseOptions,
     ) -> Result<Document<'g>> {
         use crate::grammar::GrammarSet;
-        use crate::xml::{XmlConfig, XmlReader};
         let set = GrammarSet::schemaless();
         let g = set.attach(strings)?;
         b.doc.reserve_nodes((xml.len() / 32).min(8192));
+        Self::xml_events(&g, xml, opts, |ev, meta| b.event_at(ev, meta))?;
+        b.finish()
+    }
+
+    /// Parses XML with names seeded by an attached XSD or EXIG grammar.
+    ///
+    /// ```
+    /// # #[cfg(feature = "xsd")] {
+    /// use exi::{dom::{Document, XmlParseOptions}, grammar::GrammarSet};
+    /// use exi::strings::{GlobalConfig, GlobalStrings};
+    /// let strings = GlobalStrings::new(GlobalConfig::new())?;
+    /// let set = GrammarSet::from_xsd(br#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+    ///     <xs:element name="reading" type="xs:int"/></xs:schema>"#)?;
+    /// let g = set.attach(&strings)?;
+    /// let doc = Document::parse_xml_with_grammars(&g, b"<reading>42</reading>", &XmlParseOptions::new())?;
+    /// assert_eq!(doc.content(doc.root().unwrap()), "42");
+    /// # }
+    /// # Ok::<(), exi::Error>(())
+    /// ```
+    #[cfg(feature = "xml")]
+    pub fn parse_xml_with_grammars(
+        g: &crate::grammar::Grammars<'g>,
+        xml: &[u8],
+        opts: &XmlParseOptions,
+    ) -> Result<Self> {
+        let mut b =
+            DocumentBuilder::new(g.strings()).ignore_blanks(opts.ignore_blanks);
+        b.doc.reserve_nodes((xml.len() / 32).min(8192));
+        Self::xml_events(g, xml, opts, |ev, meta| b.event_at(ev, meta))?;
+        b.finish()
+    }
+
+    /// Learns a grammar from the current tree, including edits.
+    ///
+    /// ```
+    /// use exi::dom::Document;
+    /// # use exi::strings::{GlobalConfig, GlobalStrings};
+    /// # let strings = GlobalStrings::new(GlobalConfig::new())?;
+    /// let mut doc = Document::parse_xml(&strings, b"<feed/>")?;
+    /// doc.new_child(doc.root().unwrap(), "entry", None)?;
+    /// let set = doc.infer_grammars()?;
+    /// assert!(set.name_id("", "entry").is_some());
+    /// # Ok::<(), exi::Error>(())
+    /// ```
+    #[cfg(feature = "infer")]
+    pub fn infer_grammars(&self) -> Result<crate::grammar::GrammarSet> {
+        let mut schema = crate::infer::SchemaInference::new();
+        self.write(&mut schema)?;
+        schema.grammars()
+    }
+
+    /// Builds the tree and learns an EXI grammar in one pass over the XML.
+    /// Inference follows [`SchemaInference`](crate::infer::SchemaInference).
+    /// For incremental input, feed the reader events to [`LearningDocumentBuilder`].
+    ///
+    /// ```
+    /// use exi::dom::{Document, XmlParseOptions};
+    /// use exi::strings::{GlobalConfig, GlobalStrings};
+    /// let strings = GlobalStrings::new(GlobalConfig::new())?;
+    /// let (doc, set) = Document::parse_xml_learning(&strings, b"<reading>42</reading>", &XmlParseOptions::new())?;
+    /// # #[cfg(feature = "exig")] {
+    /// let exig = set.to_exig()?;
+    /// let loaded = exi::grammar::GrammarSet::from_exig(&exig)?;
+    /// assert_eq!(loaded.digest()?, set.digest()?);
+    /// # }
+    /// # Ok::<(), exi::Error>(())
+    /// ```
+    #[cfg(feature = "infer")]
+    pub fn parse_xml_learning(
+        strings: &'g GlobalStrings,
+        xml: &[u8],
+        opts: &XmlParseOptions,
+    ) -> Result<(Self, crate::grammar::GrammarSet)> {
+        let set = crate::grammar::GrammarSet::schemaless();
+        let g = set.attach(strings)?;
+        let mut b = LearningDocumentBuilder::new(strings);
+        b.tree.ignore_blanks = opts.ignore_blanks;
+        b.tree.doc.reserve_nodes((xml.len() / 32).min(8192));
+        Self::xml_events(&g, xml, opts, |ev, meta| b.event_at(ev, meta))?;
+        b.finish()
+    }
+
+    #[cfg(feature = "xml")]
+    fn xml_events(
+        g: &crate::grammar::Grammars<'_>,
+        xml: &[u8],
+        opts: &XmlParseOptions,
+        mut visit: impl FnMut(&Event<'_>, Option<&EventMeta>) -> Result<()>,
+    ) -> Result<()> {
+        use crate::xml::{XmlConfig, XmlReader};
         let mut x: XmlReader = XmlReader::new(
             XmlConfig::new()
                 .limits(opts.limits)
                 .report_comments(opts.comments)
                 .report_pis(opts.pis)
                 .report_doctype(true),
-            &g,
+            g,
         );
         let mut rest = xml;
         loop {
@@ -828,12 +1005,11 @@ impl<'g> Document<'g> {
             if rest.is_empty() {
                 x.end_input();
             }
-            // Adjacent text events join into one text node.
             let status = x.visit(|ev, meta| {
-                b.event_at(ev, opts.lines.then_some(meta))
+                visit(ev, opts.lines.then_some(meta))
             })?;
             if status == crate::Status::End {
-                return b.finish();
+                return Ok(());
             }
         }
     }

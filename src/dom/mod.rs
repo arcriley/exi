@@ -82,6 +82,8 @@ pub mod raw;
 mod tree;
 
 pub use io::{DocEvents, DocumentBuilder};
+#[cfg(feature = "infer")]
+pub use io::LearningDocumentBuilder;
 #[cfg(feature = "xml")]
 pub use io::XmlParseOptions;
 #[cfg(feature = "std")]

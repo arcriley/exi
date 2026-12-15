@@ -546,7 +546,7 @@ fn decode(a: &Args) -> Res<()> {
                 at = 0;
             }
         }
-        if exi::transcode(&mut r, &mut w)
+        if r.drain(&mut w)
             .map_err(|e| format!("{e} (at {:?})", r.position()))?
             == Status::End
         {
@@ -765,16 +765,7 @@ fn exig_xml(a: &Args) -> Res<()> {
         IoSink(a.output()?),
         XmlWriterConfig::new().declaration(true),
     );
-    let mut rest = &file[..];
-    loop {
-        rest = &rest[r.feed(rest)..];
-        if rest.is_empty() {
-            r.end_input();
-        }
-        if exi::transcode(&mut r, &mut w)? == Status::End {
-            break;
-        }
-    }
+    r.decode_all(&file, &mut w)?;
     w.into_sink().0.flush()?;
     Ok(())
 }

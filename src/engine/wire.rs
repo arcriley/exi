@@ -19,14 +19,14 @@ use alloc::vec::Vec;
 use super::{Slot, State, XSI_TYPE, err, internal};
 use crate::coding::datatypes::*;
 use crate::coding::names::{self, ReadTables, ValueRead};
-use crate::coding::{Channel, Decoder, Encoder, width};
+use crate::coding::{Channel, Decoder, Encoder};
 use crate::grammar::informed::{
     IntegerRep, Representation, Schema, SimpleTypeId,
 };
 use crate::grammar::{EventCode, Terminal};
 use crate::lexical;
 use crate::strings::ValueId;
-use crate::tables::{SessionTables, ValueRules};
+use crate::tables::SessionTables;
 use crate::value::{BinaryKind, OwnedValue, Value};
 use crate::{Error, ErrorKind, Limits, NameId, OwnedName, Result};
 
@@ -121,20 +121,8 @@ impl ReadTables for Probe<'_, '_> {
         bump(&mut self.prefixes, uri);
         Ok(n)
     }
-    fn rules(&self) -> ValueRules {
-        self.t.rules()
-    }
-    fn local_value_count(&self, name: NameId) -> u32 {
-        self.t.local_value_count(name)
-    }
-    fn global_value_count(&self) -> u32 {
-        self.t.global_value_count()
-    }
-    fn local_value(&self, name: NameId, n: u32) -> Option<ValueId> {
-        self.t.local_value(name, n)
-    }
-    fn global_value(&self, n: u32) -> Option<ValueId> {
-        self.t.global_value(n)
+    fn values(&self) -> &SessionTables<'_> {
+        self.t
     }
     fn add_value(&mut self, _: NameId, _: &str) -> Result<Option<ValueId>> {
         Ok(None)
@@ -179,20 +167,8 @@ impl ReadTables for TryTables<'_, '_> {
         self.need_probe = true;
         Err(err(ErrorKind::Truncated, "probe needed for new prefix"))
     }
-    fn rules(&self) -> ValueRules {
-        self.t.rules()
-    }
-    fn local_value_count(&self, name: NameId) -> u32 {
-        self.t.local_value_count(name)
-    }
-    fn global_value_count(&self) -> u32 {
-        self.t.global_value_count()
-    }
-    fn local_value(&self, name: NameId, n: u32) -> Option<ValueId> {
-        self.t.local_value(name, n)
-    }
-    fn global_value(&self, n: u32) -> Option<ValueId> {
-        self.t.global_value(n)
+    fn values(&self) -> &SessionTables<'_> {
+        self.t
     }
     fn add_value(&mut self, name: NameId, s: &str) -> Result<Option<ValueId>> {
         self.t.add_value(name, s)
@@ -458,23 +434,7 @@ fn read_value_charset<D: Decoder, T: ReadTables + ?Sized>(
     let v = read_uint(d, ch, limits.get_max_integer_octets())?;
     if v < 2 {
         // Hits are coded the same with or without a character set.
-        return match v {
-            0 => {
-                let n = d.nbit(ch, width(t.local_value_count(name)))?;
-                t.local_value(name, n).map(ValueRead::Hit).ok_or_else(|| {
-                    err(ErrorKind::Grammar, "local value number not assigned")
-                })
-            }
-            _ => {
-                let n = d.nbit(ch, width(t.global_value_count()))?;
-                t.global_value(n).map(ValueRead::Hit).ok_or_else(|| {
-                    err(
-                        ErrorKind::Grammar,
-                        "global value number beyond the partition",
-                    )
-                })
-            }
-        };
+        return names::read_hit(d, t.values(), name, v);
     }
     let len = v - 2;
     if len > limits.get_max_value_chars() {

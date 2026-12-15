@@ -271,7 +271,7 @@ impl<'g, const N: usize> Reader<'g, N> {
             let can_pin_hit = sess.tables.rules().get_capacity().is_none()
                 && !sess.st.in_sc();
             Some((
-                out_val(&sess.tables, v, &text, str_buf, false, can_pin_hit),
+                out_val(&sess.tables, v, &text, str_buf, can_pin_hit),
                 d.bit_position(),
             ))
         }) else {

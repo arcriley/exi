@@ -89,7 +89,8 @@ use crate::coding::block::BlockRead;
 use crate::coding::body::BodyDecoder;
 use crate::coding::names::ValueRead;
 use crate::engine::{
-    self, DVal, Decoded, Probe, Slot, State, Top, TryTables, check_options, err,
+    self, DVal, Decoded, Probe, Slot, State, Top, TryTables, check_options,
+    err,
 };
 use crate::error::Position;
 use crate::event::{Doctype, Event, EventMeta, NsDecl};
@@ -137,8 +138,8 @@ impl Sequence {
 
 /// Configuration for a [`Reader`].
 ///
-/// One configuration reads every coding: the header says which. Pre-compression and
-/// compression streams arrive a block at a time.
+/// One configuration reads every coding: the header says which.
+/// Pre-compression and compression streams arrive a block at a time.
 ///
 /// ```
 /// # #[cfg(all(feature = "bit-packed", feature = "compression"))] {
@@ -498,8 +499,8 @@ pub struct Reader<'g, const N: usize = 4096> {
     skip_to: Option<u32>,
     /// Decoded events not yet returned.
     queue: VecDeque<(Out, EventMeta)>,
-    /// Literal strings referenced by queued `OutVal::Lit` events, cleared
-    /// whenever `queue` empties.
+    /// Literal strings referenced by queued `OutVal::Lit` events,
+    /// cleared whenever `queue` empties.
     str_buf: String,
     /// Pre-compression and compression: the block being read, and how
     /// many events at the front of the queue belong to blocks whose
@@ -537,16 +538,159 @@ struct Session<'g> {
     tables: SessionTables<'g>,
 }
 
-/// A value carried by `Out`: string-table hits and single-event literals
-/// stay zero-copy without allocating a `Box<str>`.
+impl Session<'_> {
+    /// Commit a complete production. The popped frame supplies the end
+    /// name.
+    fn apply(&mut self, dec: &mut Decoded) -> Result<()> {
+        let term = dec.term.expect("decoded terminal");
+        let code = dec.code.expect("decoded event code");
+        match term {
+            Terminal::SE(_) | Terminal::SeUri(_) | Terminal::SeAny => {
+                let (id, p) = dec.name.unwrap();
+                self.st.on_se(term, code, id, p)?;
+            }
+            Terminal::AT(_) | Terminal::AtUri(_) | Terminal::AtAny => {
+                let (id, _) = dec.name.unwrap();
+                match dec.slot {
+                    Some(Slot::Nil) => {
+                        let DVal::Nil(b) = dec.value else {
+                            return Err(err(
+                                ErrorKind::Internal,
+                                "nil value expected",
+                            ));
+                        };
+                        self.st.on_xsi_nil(b)?;
+                    }
+                    Some(Slot::NilText) => {
+                        let DVal::Str(r) = &dec.value else {
+                            return Err(err(
+                                ErrorKind::Internal,
+                                "nil text expected",
+                            ));
+                        };
+                        let s = engine::value_str(&self.tables, r, &dec.text);
+                        let b = crate::lexical::parse_bool(s)
+                            .map(|x| x.0)
+                            .ok_or_else(|| {
+                                err(
+                                    ErrorKind::Grammar,
+                                    "xsi:nil is not a Boolean",
+                                )
+                            })?;
+                        self.st.on_xsi_nil(b)?;
+                    }
+                    // Non-strict xsi:type changes the grammar only
+                    // when it names a type of the schema.
+                    Some(Slot::TypeName | Slot::QName)
+                        if dec.slot == Some(Slot::TypeName)
+                            || (term == Terminal::AT(engine::XSI_TYPE)
+                                && self.st.deviates(code)) =>
+                    {
+                        let DVal::QName(tid, _) = dec.value else {
+                            return Err(err(
+                                ErrorKind::Internal,
+                                "type name expected",
+                            ));
+                        };
+                        let uri = self.tables.uri_str(tid.uri).unwrap_or("");
+                        let local = self
+                            .tables
+                            .local_str(tid.uri, tid.local)
+                            .unwrap_or("");
+                        let ty = if dec.slot == Some(Slot::TypeName) {
+                            Some(self.st.strict_xsi_type(
+                                uri,
+                                local,
+                                ErrorKind::Grammar,
+                            )?)
+                        } else {
+                            let schema = self.st.schema.ok_or_else(|| {
+                                err(ErrorKind::Internal, "no schema")
+                            })?;
+                            schema.type_named(uri, local)
+                        };
+                        self.st.on_xsi_type(ty)?;
+                    }
+                    _ => self.st.on_at(term, code, id)?,
+                }
+            }
+            Terminal::CH => self.st.on_ch(code)?,
+            Terminal::EE => {
+                let f = self.st.on_ee(code)?;
+                dec.name = Some((f.name, f.prefix));
+            }
+            Terminal::ED => self.st.on_ed(),
+            Terminal::SC => {
+                self.tables.begin_self_contained();
+                self.st.begin_sc();
+            }
+            _ => self.st.on_misc(term, code)?,
+        }
+        Ok(())
+    }
+
+    fn event<'a>(&'a self, dec: &'a Decoded) -> Event<'a> {
+        let t = &self.tables;
+        let current = || {
+            let (id, p) = dec.name.unwrap();
+            name(t, false, id, p)
+        };
+        let value = || match &dec.value {
+            DVal::Str(r) => Value::Str(engine::value_str(t, r, &dec.text)),
+            DVal::Typed(v) => v.as_value(),
+            DVal::Nil(b) => Value::Bool(*b),
+            DVal::QName(id, p) => {
+                let n = Name::new(
+                    t.uri_str(id.uri).unwrap_or(""),
+                    t.local_str(id.uri, id.local).unwrap_or(""),
+                );
+                Value::QName(match p.and_then(|p| t.prefix_str(id.uri, p)) {
+                    Some(p) => n.with_prefix(p),
+                    None => n,
+                })
+            }
+            DVal::None => unreachable!("deferred value outside a block"),
+        };
+        let Some(term) = dec.term else { return Event::StartDocument };
+        let text = &dec.texts;
+        match term {
+            Terminal::SE(_) | Terminal::SeUri(_) | Terminal::SeAny => {
+                Event::StartElement(current())
+            }
+            Terminal::AT(_) | Terminal::AtUri(_) | Terminal::AtAny => {
+                Event::Attribute(current(), value())
+            }
+            Terminal::CH => Event::Characters(value()),
+            Terminal::EE => Event::EndElement(current()),
+            Terminal::ED => Event::EndDocument,
+            Terminal::SC => Event::SelfContained,
+            Terminal::NS => {
+                unreachable!("namespace follows a buffered start element")
+            }
+            Terminal::CM => Event::Comment(&text[0]),
+            Terminal::PI => Event::ProcessingInstruction {
+                target: &text[0],
+                data: &text[1],
+            },
+            Terminal::ER => Event::EntityReference(&text[0]),
+            Terminal::DT => Event::Doctype(Doctype {
+                name: &text[0],
+                public_id: &text[1],
+                system_id: &text[2],
+                text: &text[3],
+            }),
+        }
+    }
+}
+
+/// A queued value.
 #[derive(Debug, Default)]
 pub(super) enum OutVal {
     #[default]
     None,
-    /// A string value held in `SessionTables` / `GlobalStrings::values()`.
+    /// A string value held in `SessionTables` /
+    /// `GlobalStrings::values()`.
     Hit(ValueId),
-    /// A string literal held in `Reader::dec.text` (non-queued fast path).
-    DecText,
     /// A string literal copied into `Reader::str_buf` (queued path).
     Lit(usize, usize),
     /// A non-string typed value or QName.
@@ -557,21 +701,18 @@ impl OutVal {
     fn as_value<'a>(
         &'a self,
         t: &'a SessionTables<'_>,
-        dec_text: &'a str,
         str_buf: &'a str,
     ) -> Value<'a> {
         match self {
             OutVal::None => Value::Str(""),
             OutVal::Hit(id) => Value::Str(t.global_value_text(*id)),
-            OutVal::DecText => Value::Str(dec_text),
             OutVal::Lit(a, b) => Value::Str(&str_buf[*a..*b]),
             OutVal::Typed(v) => v.as_value(),
         }
     }
 }
 
-/// The event `next` returns, in numbers and owned data, until the next
-/// call.
+/// An event that must survive decoding subsequent events.
 #[derive(Debug, Default)]
 enum Out {
     #[default]
@@ -646,14 +787,13 @@ fn input_view<'a, const N: usize>(
     if n <= a.len() { (&a[..n], &[]) } else { (a, &b[..n - a.len()]) }
 }
 
-/// A decoded value as the event carries it, avoiding `Box<str>` allocations
-/// for string-table hits and single-event literals.
+/// A decoded value as the event carries it, avoiding `Box<str>`
+/// allocations for string-table hits and single-event literals.
 pub(super) fn out_val(
     t: &SessionTables<'_>,
     v: DVal,
     text: &str,
     str_buf: &mut String,
-    can_borrow_dec: bool,
     can_pin_hit: bool,
 ) -> OutVal {
     match v {
@@ -670,13 +810,9 @@ pub(super) fn out_val(
                 OutVal::Lit(a, str_buf.len())
             }
             ValueRead::Literal(_) => {
-                if can_borrow_dec {
-                    OutVal::DecText
-                } else {
-                    let a = str_buf.len();
-                    str_buf.push_str(text);
-                    OutVal::Lit(a, str_buf.len())
-                }
+                let a = str_buf.len();
+                str_buf.push_str(text);
+                OutVal::Lit(a, str_buf.len())
             }
         },
         DVal::QName(id, p) => {
@@ -703,10 +839,9 @@ fn name<'a>(
         _ => n,
     };
     match (uid, lid) {
-        (Some(uri), Some(local)) => {
-            n.with_ids(Some(id), Some(GlobalName { uri, local }))
-                .with_pool(t.global_ref())
-        }
+        (Some(uri), Some(local)) => n
+            .with_ids(Some(id), Some(GlobalName { uri, local }))
+            .with_pool(t.global_ref()),
         _ => n.with_ids(Some(id), None),
     }
 }
@@ -1004,36 +1139,110 @@ impl<'g, const N: usize> Reader<'g, N> {
         while !rest.is_empty() {
             let n = self.feed(rest);
             rest = &rest[n..];
-            if rest.is_empty() {
+            if rest.is_empty() || self.drain(sink)? == Status::End {
                 break;
             }
-            loop {
-                match self.next()? {
-                    Step::Event(ev, _) => sink.event(&ev)?,
-                    Step::NeedInput => break,
-                    Step::End => return Ok(()),
-                }
-            }
-            if n == 0 {
-                let m = self.feed(rest);
-                if m == 0 {
-                    break;
-                }
-                rest = &rest[m..];
+            if n == 0 && !self.spilling && self.ring.free() == 0 {
+                break;
             }
         }
         self.end_input();
+        match self.drain(sink)? {
+            Status::End => Ok(()),
+            Status::NeedInput => Err(err(
+                ErrorKind::Internal,
+                "reader asked for input after end_input",
+            )),
+        }
+    }
+
+    /// Sends available events to a sink until more input is needed or
+    /// the stream ends. A sink error leaves the reader just after the
+    /// rejected event, as with a call to `next` followed by `event`.
+    ///
+    /// ```
+    /// use exi::{Reader, ReaderConfig, Status, OwnedEvent, Coding, Options};
+    /// # use exi::grammar::GrammarSet;
+    /// # use exi::strings::{GlobalConfig, GlobalStrings};
+    /// # let pool = GlobalStrings::new(GlobalConfig::new())?;
+    /// # let set = GrammarSet::schemaless();
+    /// # let grammars = set.attach(&pool)?;
+    /// let byte = Options::builder().coding(Coding::ByteAligned).build()?;
+    /// let mut r: Reader = Reader::new(ReaderConfig::new(&grammars).options(byte))?;
+    /// let mut events = Vec::<OwnedEvent>::new();
+    /// r.feed(b"\x80\x01\x02");
+    /// assert_eq!(r.drain(&mut events)?, Status::NeedInput);
+    /// r.feed(b"a\x00");
+    /// r.end_input();
+    /// assert_eq!(r.drain(&mut events)?, Status::End);
+    /// assert_eq!(events.len(), 4);
+    /// # Ok::<(), exi::Error>(())
+    /// ```
+    pub fn drain<K: EventSink + ?Sized>(
+        &mut self,
+        sink: &mut K,
+    ) -> Result<Status> {
         loop {
+            // The pull reader handles headers, boundaries, and
+            // incomplete events.
             match self.next()? {
                 Step::Event(ev, _) => sink.event(&ev)?,
-                Step::NeedInput => {
-                    return Err(err(
-                        ErrorKind::Internal,
-                        "reader asked for input after end_input",
-                    ));
-                }
-                Step::End => return Ok(()),
+                Step::NeedInput => return Ok(Status::NeedInput),
+                Step::End => return Ok(Status::End),
             }
+            if self.cfg.sequence == Sequence::Frames
+                || self.blocks()
+                || self.spilling
+            {
+                continue;
+            }
+            let sess = self.sess.as_mut().unwrap();
+            if sess.st.prefixes() || sess.st.opts.self_contained() {
+                continue;
+            }
+
+            // Borrow both halves until the last complete event.
+            // TryTables lets next() retry a split event or a name that
+            // needs a probe.
+            let (a, b) = self.ring.filled();
+            let mut d =
+                BodyDecoder::new(sess.st.opts.coding(), a, b, self.bit);
+            let mut used = d.bit_position();
+            while sess.st.top != Top::Done {
+                self.dec.clear();
+                let mut tables = TryTables::new(&mut sess.tables);
+                if engine::decode(
+                    &sess.st,
+                    &mut d,
+                    &mut tables,
+                    &mut self.dec,
+                    false,
+                )
+                .is_err()
+                {
+                    break;
+                }
+                if let Err(e) = sess.apply(&mut self.dec) {
+                    let pos = Position {
+                        byte: self.pos + used / 8,
+                        bit: (used % 8) as u8,
+                        ..self.position_now()
+                    };
+                    self.advance_input(d.bit_position(), false);
+                    return Err(self.fail(e, pos));
+                }
+                if sess.st.top == Top::Done {
+                    d.align();
+                }
+                used = d.bit_position();
+                self.events += 1;
+                self.depth_out = sess.st.depth();
+                if let Err(e) = sink.event(&sess.event(&self.dec)) {
+                    self.advance_input(used, false);
+                    return Err(e);
+                }
+            }
+            self.advance_input(used, false);
         }
     }
     /// The stream's options, once the header has been read.
@@ -1146,14 +1355,13 @@ impl<'g, const N: usize> Reader<'g, N> {
         };
         loop {
             match self.step()? {
-                Step::Event(..) => {
-                    if self.depth() <= target
-                        && matches!(self.out, Out::EE(..))
-                    {
+                Step::Event(Event::EndElement(_), _) => {
+                    if self.depth() <= target {
                         self.skip_to = None;
                         return Ok(Status::End);
                     }
                 }
+                Step::Event(..) => {}
                 Step::NeedInput => return Ok(Status::NeedInput),
                 Step::End => {
                     self.skip_to = None;
@@ -1413,11 +1621,11 @@ impl<'g, const N: usize> Reader<'g, N> {
         self.depth_out = 0;
         self.sc_collect = false;
         self.phase = Phase::Body;
-        self.out = Out::SD;
+        self.dec.clear();
         Ok(Some(()))
     }
 
-    /// Decodes one body event into `self.out`; `None` when more input
+    /// Decodes one body event into `self.dec`; `None` when more input
     /// is needed.
     fn read_event(&mut self) -> Result<Option<()>> {
         if self.spilling && self.spill.len() > self.spill_cap() {
@@ -1478,9 +1686,10 @@ impl<'g, const N: usize> Reader<'g, N> {
             let (a, b) = input_view(ring, spill.data(), *spilling, z, n);
             let sess = sess.as_mut().expect("checked above");
             if !final_input {
-                // Try single-pass decode directly on `sess.tables`. Hits and
-                // string values cannot leave partial state on `Truncated`;
-                // only new URI/local/prefix additions trigger the 2-pass probe.
+                // Try single-pass decode directly on `sess.tables`.
+                // Hits and string values cannot leave partial state on
+                // `Truncated`; only new URI/local/prefix additions
+                // trigger the 2-pass probe.
                 let mut d = BodyDecoder::new(coding, a, b, bit);
                 let mut tt = TryTables::new(&mut sess.tables);
                 dec.clear();
@@ -1536,16 +1745,46 @@ impl<'g, const N: usize> Reader<'g, N> {
         };
         self.advance_input(used, inflated);
         self.note_deferred();
-        self.apply()?;
+        let sess = self.sess.as_mut().unwrap();
+        sess.apply(&mut self.dec)?;
+        let term = self.dec.term.unwrap();
+        if sess.st.opts.self_contained() {
+            match term {
+                Terminal::SC => {
+                    if self.collecting {
+                        self.sc_collect = true;
+                    }
+                    self.sc_se = true;
+                }
+                Terminal::SE(_) | Terminal::SeAny | Terminal::SeUri(_)
+                    if self.sc_se =>
+                {
+                    self.sc_se = false;
+                    self.suppress = true;
+                }
+                Terminal::EE
+                    if sess.st.in_sc() && sess.st.stack.is_empty() =>
+                {
+                    self.sc_ed = true
+                }
+                Terminal::ED if self.sc_ed => {
+                    self.sc_ed = false;
+                    self.suppress = true;
+                    sess.tables.end_self_contained()?;
+                    sess.st.end_sc()?;
+                }
+                _ => {}
+            }
+        }
         // A self-contained element's fragment starts and ends on an
         // octet, and a stream ends with padding to one.
-        if matches!(self.out, Out::SC | Out::ED) && self.bit != 0 {
+        if matches!(term, Terminal::SC | Terminal::ED) && self.bit != 0 {
             self.consume(1);
             self.bit = 0;
         }
         if frames {
             let sess = self.sess.as_ref().expect("checked above");
-            if matches!(self.out, Out::EE(..)) && sess.st.stack.is_empty() {
+            if term == Terminal::EE && sess.st.stack.is_empty() {
                 match self.frame_ends.front() {
                     Some(&end) if end == self.pos => {
                         self.frame_ends.pop_front();
@@ -1563,22 +1802,12 @@ impl<'g, const N: usize> Reader<'g, N> {
         Ok(Some(()))
     }
 
-    /// Moves the grammar state for the decoded event and fills
-    /// `self.out`.
-    fn apply(&mut self) -> Result<()> {
-        let direct = self.queue.is_empty() && !self.collecting && !self.blocks();
-        let sess = self.sess.as_mut().expect("body has a session");
+    fn retain_event(&mut self) -> Out {
+        let sess = self.sess.as_ref().unwrap();
         let dec = &mut self.dec;
         let str_buf = &mut self.str_buf;
-        let term = dec
-            .term
-            .ok_or_else(|| err(ErrorKind::Internal, "no terminal decoded"))?;
-        let code = dec.code.ok_or_else(|| {
-            err(ErrorKind::Internal, "no event code decoded")
-        })?;
-        let can_pin_hit = direct
-            || (sess.tables.rules().get_capacity().is_none()
-                && !sess.st.in_sc());
+        let can_pin_hit =
+            sess.tables.rules().get_capacity().is_none() && !sess.st.in_sc();
         let value = |t: &SessionTables<'_>,
                      dec: &mut Decoded,
                      str_buf: &mut String|
@@ -1588,129 +1817,31 @@ impl<'g, const N: usize> Reader<'g, N> {
                 core::mem::take(&mut dec.value),
                 &dec.text,
                 str_buf,
-                direct,
                 can_pin_hit,
             )
         };
-        self.out = match term {
+        let Some(term) = dec.term else { return Out::SD };
+        match term {
             Terminal::SE(_) | Terminal::SeUri(_) | Terminal::SeAny => {
-                let (id, p) = dec.name.ok_or_else(|| {
-                    err(ErrorKind::Internal, "SE without a name")
-                })?;
-                sess.st.on_se(term, code, id, p)?;
-                if self.sc_se {
-                    self.sc_se = false;
-                    self.suppress = true;
-                }
+                let (id, p) = dec.name.unwrap();
                 Out::SE(id, p)
             }
+            Terminal::EE => {
+                let (id, p) = dec.name.unwrap();
+                Out::EE(id, p)
+            }
             Terminal::AT(_) | Terminal::AtUri(_) | Terminal::AtAny => {
-                let (id, p) = dec.name.ok_or_else(|| {
-                    err(ErrorKind::Internal, "AT without a name")
-                })?;
-                match dec.slot {
-                    Some(Slot::Nil) => {
-                        let DVal::Nil(b) = dec.value else {
-                            return Err(err(
-                                ErrorKind::Internal,
-                                "nil value expected",
-                            ));
-                        };
-                        sess.st.on_xsi_nil(b)?;
-                    }
-                    Some(Slot::NilText) => {
-                        let DVal::Str(r) = &dec.value else {
-                            return Err(err(
-                                ErrorKind::Internal,
-                                "nil text expected",
-                            ));
-                        };
-                        let s = engine::value_str(&sess.tables, r, &dec.text);
-                        let b = crate::lexical::parse_bool(s)
-                            .map(|x| x.0)
-                            .ok_or_else(|| {
-                                err(
-                                    ErrorKind::Grammar,
-                                    "xsi:nil is not a Boolean",
-                                )
-                            })?;
-                        sess.st.on_xsi_nil(b)?;
-                    }
-                    // Non-strict xsi:type changes the grammar only
-                    // when it names a type of the schema.
-                    Some(Slot::TypeName | Slot::QName)
-                        if dec.slot == Some(Slot::TypeName)
-                            || (term == Terminal::AT(engine::XSI_TYPE)
-                                && sess.st.deviates(code)) =>
-                    {
-                        let DVal::QName(tid, _) = dec.value else {
-                            return Err(err(
-                                ErrorKind::Internal,
-                                "type name expected",
-                            ));
-                        };
-                        let uri = sess.tables.uri_str(tid.uri).unwrap_or("");
-                        let local = sess
-                            .tables
-                            .local_str(tid.uri, tid.local)
-                            .unwrap_or("");
-                        let ty = if dec.slot == Some(Slot::TypeName) {
-                            Some(sess.st.strict_xsi_type(
-                                uri,
-                                local,
-                                ErrorKind::Grammar,
-                            )?)
-                        } else {
-                            let schema = sess.st.schema.ok_or_else(|| {
-                                err(ErrorKind::Internal, "no schema")
-                            })?;
-                            schema.type_named(uri, local)
-                        };
-                        sess.st.on_xsi_type(ty)?;
-                    }
-                    _ => sess.st.on_at(term, code, id)?,
-                }
+                let (id, p) = dec.name.unwrap();
                 Out::AT(id, p, value(&sess.tables, dec, str_buf))
             }
-            Terminal::CH => {
-                sess.st.on_ch(code)?;
-                Out::CH(value(&sess.tables, dec, str_buf))
-            }
-            Terminal::EE => {
-                let f = sess.st.on_ee(code)?;
-                if sess.st.in_sc() && sess.st.stack.is_empty() {
-                    self.sc_ed = true;
-                }
-                Out::EE(f.name, f.prefix)
-            }
-            Terminal::ED => {
-                sess.st.on_ed();
-                if self.sc_ed {
-                    self.sc_ed = false;
-                    self.suppress = true;
-                    sess.tables.end_self_contained()?;
-                    sess.st.end_sc()?;
-                }
-                Out::ED
-            }
-            Terminal::SC => {
-                if self.collecting {
-                    self.sc_collect = true;
-                }
-                sess.tables.begin_self_contained();
-                sess.st.begin_sc();
-                self.sc_se = true;
-                Out::SC
-            }
+            Terminal::CH => Out::CH(value(&sess.tables, dec, str_buf)),
             Terminal::NS => {
-                sess.st.on_misc(term, code)?;
-                let (u, p, l) = dec.ns.ok_or_else(|| {
-                    err(ErrorKind::Internal, "NS without content")
-                })?;
+                let (u, p, l) = dec.ns.unwrap();
                 Out::NS(u, p, l)
             }
+            Terminal::ED => Out::ED,
+            Terminal::SC => Out::SC,
             Terminal::CM | Terminal::PI | Terminal::DT | Terminal::ER => {
-                sess.st.on_misc(term, code)?;
                 let mut t = core::mem::take(&mut dec.texts).into_iter();
                 let mut next = || t.next().unwrap_or_default();
                 match term {
@@ -1720,12 +1851,11 @@ impl<'g, const N: usize> Reader<'g, N> {
                     _ => Out::ER(next()),
                 }
             }
-        };
-        Ok(())
+        }
     }
 
     /// Advances to the next event; `Ok(false)` for need-input,
-    /// `Ok(true)` with `self.out` set, or `self.phase == End`.
+    /// `Ok(true)` with `self.dec` set, or `self.phase == End`.
     fn advance(&mut self) -> Result<bool> {
         loop {
             match self.phase {
@@ -1771,17 +1901,26 @@ impl<'g, const N: usize> Reader<'g, N> {
         }
     }
 
-    fn event_meta(&self, out: &Out, pos: Position) -> EventMeta {
+    fn event_meta(&self, pos: Position) -> EventMeta {
         let sess = self.sess.as_ref();
         let mut depth = sess.map_or(0, |s| s.st.depth());
-        if matches!(out, Out::SC) {
+        if self.dec.term == Some(Terminal::SC) {
             // SC belongs to the element it follows; the grammars have
             // just moved that element aside, so it is not counted yet.
             depth += 1;
         }
         let lexical =
             sess.is_some_and(|s| s.st.lexical() && s.st.schema.is_some());
-        let flags = if lexical && matches!(out, Out::AT(..) | Out::CH(..)) {
+        let flags = if lexical
+            && matches!(
+                self.dec.term,
+                Some(
+                    Terminal::AT(_)
+                        | Terminal::AtUri(_)
+                        | Terminal::AtAny
+                        | Terminal::CH
+                )
+            ) {
             ValueFlags::LEXICAL
         } else {
             ValueFlags::empty()
@@ -1793,7 +1932,7 @@ impl<'g, const N: usize> Reader<'g, N> {
     /// SE waits for its NS events: the one marked `local_element_ns`
     /// gives the element its prefix.
     fn enqueue(&mut self, out: Out, pos: Position) {
-        let meta = self.event_meta(&out, pos);
+        let meta = self.event_meta(pos);
         let sess = self.sess.as_mut();
         let prefixes = sess.as_ref().is_some_and(|s| s.st.prefixes());
         if self.collecting {
@@ -1875,13 +2014,26 @@ impl<'g, const N: usize> Reader<'g, N> {
                     if self.queue.is_empty()
                         && !self.collecting
                         && !self.blocks()
-                        && !(prefixes && matches!(self.out, Out::SE(..)))
+                        && !(prefixes
+                            && matches!(
+                                self.dec.term,
+                                Some(
+                                    Terminal::SE(_)
+                                        | Terminal::SeUri(_)
+                                        | Terminal::SeAny
+                                        | Terminal::NS
+                                )
+                            ))
                     {
-                        let meta = self.event_meta(&self.out, pos);
+                        let meta = self.event_meta(pos);
                         self.depth_out = meta.depth;
-                        break meta;
+                        self.events += 1;
+                        return Ok(Step::Event(
+                            self.sess.as_ref().unwrap().event(&self.dec),
+                            meta,
+                        ));
                     }
-                    let out = core::mem::take(&mut self.out);
+                    let out = self.retain_event();
                     let is_ed = matches!(out, Out::ED);
                     self.enqueue(out, pos);
                     self.after_enqueue(is_ed)
@@ -1903,11 +2055,9 @@ impl<'g, const N: usize> Reader<'g, N> {
             Out::EE(id, p) => Event::EndElement(name(t, false, *id, *p)),
             Out::AT(id, p, v) => Event::Attribute(
                 name(t, false, *id, *p),
-                v.as_value(t, &this.dec.text, &this.str_buf),
+                v.as_value(t, &this.str_buf),
             ),
-            Out::CH(v) => Event::Characters(
-                v.as_value(t, &this.dec.text, &this.str_buf),
-            ),
+            Out::CH(v) => Event::Characters(v.as_value(t, &this.str_buf)),
             Out::NS(u, p, l) => Event::Namespace(NsDecl {
                 prefix: t.prefix_str_at(outer, *u, *p).unwrap_or(""),
                 uri: t.uri_str_at(outer, *u).unwrap_or(""),

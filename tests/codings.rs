@@ -507,3 +507,100 @@ fn streams_with_or_without_empty_deflate_streams() {
         }
     }
 }
+
+#[test]
+fn drain_matches_pull_across_every_split() -> Result<()> {
+    let strings = GlobalStrings::new(GlobalConfig::new())?;
+    let set = GrammarSet::schemaless();
+    let g = set.attach(&strings)?;
+    let xml = b"<r><line sku='ABC'>123</line><line sku='ABC'>123</line><!--end--></r>";
+    let events = events_of_xml(&g, xml, true);
+    for coding in CODINGS {
+        let opts = Options::builder().coding(coding).preserve(Preserve::COMMENTS).build()?;
+        let wire = encode(&g, &opts, &events)?;
+        for split in 0..=wire.len() {
+            let mut pull: Reader = Reader::new(ReaderConfig::new(&g))?;
+            let mut bulk: Reader = Reader::new(ReaderConfig::new(&g))?;
+            let mut expected = Vec::<OwnedEvent>::new();
+            let mut got = Vec::<OwnedEvent>::new();
+            for (input, last) in [(&wire[..split], false), (&wire[split..], true)] {
+                for r in [&mut pull, &mut bulk] {
+                    assert_eq!(r.feed(input), input.len());
+                    if last {
+                        r.end_input();
+                    }
+                }
+                let status = exi::transcode(&mut pull, &mut expected)?;
+                assert_eq!(bulk.drain(&mut got)?, status);
+                assert_eq!(got, expected);
+                assert_eq!(bulk.position(), pull.position());
+                assert_eq!(bulk.depth(), pull.depth());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn drain_stops_at_the_rejected_event() -> Result<()> {
+    struct Stop(usize);
+    impl exi::EventSink for Stop {
+        fn event(&mut self, _: &exi::Event<'_>) -> Result<()> {
+            self.0 -= 1;
+            if self.0 == 0 {
+                return Err(exi::Error::new(ErrorKind::State, "sink stopped"));
+            }
+            Ok(())
+        }
+    }
+    let strings = GlobalStrings::new(GlobalConfig::new())?;
+    let set = GrammarSet::schemaless();
+    let g = set.attach(&strings)?;
+    let events = events_of_xml(&g, b"<r><a>one</a><a>one</a></r>", false);
+    for coding in [Coding::ByteAligned, Coding::BitPacked] {
+        let opts = Options::builder().coding(coding).build()?;
+        let wire = encode(&g, &opts, &events)?;
+        for stop in 1..=events.len() {
+            let mut r: Reader = Reader::new(ReaderConfig::new(&g))?;
+            r.feed(&wire);
+            r.end_input();
+            assert_eq!(r.drain(&mut Stop(stop)).unwrap_err().kind(), ErrorKind::State);
+            assert_eq!(r.position().event, stop as u64);
+            let mut rest = Vec::<OwnedEvent>::new();
+            assert_eq!(r.drain(&mut rest)?, exi::Status::End);
+            assert_eq!(rest, events[stop..]);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn drain_reports_the_same_failing_position_as_next() -> Result<()> {
+    let strings = GlobalStrings::new(GlobalConfig::new())?;
+    let set = GrammarSet::schemaless();
+    let g = set.attach(&strings)?;
+    let events = events_of_xml(&g, b"<r><a/><a><a>longer text</a></a></r>", false);
+    for coding in [Coding::ByteAligned, Coding::BitPacked] {
+        let opts = Options::builder().coding(coding).build()?;
+        let wire = encode(&g, &opts, &events)?;
+        for (data, limits) in [
+            (&wire[..], Limits::new().max_depth(2)),
+            (&wire[..wire.len() - 2], Limits::new()),
+        ] {
+            let mut pull: Reader = Reader::new(ReaderConfig::new(&g).limits(limits))?;
+            let mut bulk: Reader = Reader::new(ReaderConfig::new(&g).limits(limits))?;
+            let mut expected = Vec::<OwnedEvent>::new();
+            let mut got = Vec::<OwnedEvent>::new();
+            pull.feed(data);
+            pull.end_input();
+            let a = exi::transcode(&mut pull, &mut expected).unwrap_err();
+            let b = bulk.decode_all(data, &mut got).unwrap_err();
+            assert_eq!(a.kind(), b.kind());
+            assert_eq!(a.position(), b.position());
+            assert_eq!(pull.position(), bulk.position());
+            assert_eq!(got, expected);
+            assert_eq!(bulk.next().unwrap_err().kind(), ErrorKind::State);
+        }
+    }
+    Ok(())
+}

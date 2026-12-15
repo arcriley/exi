@@ -277,6 +277,12 @@ fn case(b: &Bench<'_>, name: &str, xml: &[u8]) {
             decode(&g, &stream, &mut s);
             black_box(s.0);
         });
+        b.run(&format!("decode-all {name} schema-less {cname}"), n, || {
+            let mut s = Null(0);
+            let mut r: Reader = Reader::new(ReaderConfig::new(&g)).unwrap();
+            r.decode_all(&stream, &mut s).unwrap();
+            black_box(s.0);
+        });
     }
 
     // From events, without the XML parser: a new writer, then one writer reset each run.
@@ -350,6 +356,12 @@ fn case(b: &Bench<'_>, name: &str, xml: &[u8]) {
         b.run(&format!("decode {name} strict {cname}"), n, || {
             let mut s = Null(0);
             decode(&gs, &strict, &mut s);
+            black_box(s.0);
+        });
+        b.run(&format!("decode-all {name} strict {cname}"), n, || {
+            let mut s = Null(0);
+            let mut r: Reader = Reader::new(ReaderConfig::new(&gs)).unwrap();
+            r.decode_all(&strict, &mut s).unwrap();
             black_box(s.0);
         });
     }

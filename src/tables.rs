@@ -869,21 +869,18 @@ impl<'a> SessionTables<'a> {
     /// permanently unassigned ones included (R6). 0 without local
     /// partitions (R11).
     pub fn local_value_count(&self, name: NameId) -> u32 {
-        self.cur
-            .local
-            .get(&name)
-            .map_or(0, |lp| lp.base + lp.live.len() as u32)
+        self.local_values(name).map_or(0, LocalPart::count)
     }
     pub fn global_value(&self, n: u32) -> Option<ValueId> {
         self.cur.slots.get(n as usize).map(|s| s.id)
     }
     /// `None` for a number never assigned or permanently unassigned.
+    #[cfg(test)]
     pub fn local_value(&self, name: NameId, n: u32) -> Option<ValueId> {
-        let lp = self.cur.local.get(&name)?;
-        if n < lp.base {
-            return None;
-        }
-        lp.live.get((n - lp.base) as usize).copied()
+        self.local_values(name)?.get(n)
+    }
+    pub(crate) fn local_values(&self, name: NameId) -> Option<&LocalPart> {
+        self.cur.local.get(&name)
     }
     /// The value's local number if it has one, else its global number
     /// (R10).
@@ -1087,10 +1084,20 @@ struct Slot {
     len: u32,
 }
 
-struct LocalPart {
+pub(crate) struct LocalPart {
     base: u32,
     live: VecDeque<ValueId>,
     rev: Map<ValueId, u32>,
+}
+
+impl LocalPart {
+    pub(crate) fn count(&self) -> u32 {
+        self.base + self.live.len() as u32
+    }
+
+    pub(crate) fn get(&self, n: u32) -> Option<ValueId> {
+        self.live.get(n.checked_sub(self.base)? as usize).copied()
+    }
 }
 
 /// The partitions of one stream, or of one self-contained element.

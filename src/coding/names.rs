@@ -346,23 +346,7 @@ pub fn read_value<D: Decoder, T: ReadTables + ?Sized>(
     let ch = Channel::Value(name);
     let v = read_uint(d, ch, limits.get_max_integer_octets())?;
     match v {
-        0 => {
-            if !t.rules().get_local_partitions() {
-                return Err(grammar(
-                    "local value hit without local value partitions",
-                ));
-            }
-            let n = d.nbit(ch, width(t.local_value_count(name)))?;
-            t.local_value(name, n)
-                .map(ValueRead::Hit)
-                .ok_or_else(|| grammar("local value number not assigned"))
-        }
-        1 => {
-            let n = d.nbit(ch, width(t.global_value_count()))?;
-            t.global_value(n).map(ValueRead::Hit).ok_or_else(|| {
-                grammar("global value number beyond the partition")
-            })
-        }
+        0 | 1 => read_hit(d, t.values(), name, v),
         _ => {
             let len = v - 2;
             if len > limits.get_max_value_chars() {
@@ -379,6 +363,37 @@ pub fn read_value<D: Decoder, T: ReadTables + ?Sized>(
     }
 }
 
+pub(crate) fn read_hit<D: Decoder>(
+    d: &mut D,
+    t: &SessionTables<'_>,
+    name: NameId,
+    v: u64,
+) -> Result<ValueRead> {
+    let ch = Channel::Value(name);
+    match v {
+        0 => {
+            if !t.rules().get_local_partitions() {
+                return Err(grammar(
+                    "local value hit without local value partitions",
+                ));
+            }
+            let part = t
+                .local_values(name)
+                .ok_or_else(|| grammar("local value number not assigned"))?;
+            let n = d.nbit(ch, width(part.count()))?;
+            part.get(n)
+                .map(ValueRead::Hit)
+                .ok_or_else(|| grammar("local value number not assigned"))
+        }
+        _ => {
+            let n = d.nbit(ch, width(t.global_value_count()))?;
+            t.global_value(n).map(ValueRead::Hit).ok_or_else(|| {
+                grammar("global value number beyond the partition")
+            })
+        }
+    }
+}
+
 /// What the read functions need from session tables. Implemented by
 /// [`SessionTables`]; readers also implement it with a view that only
 /// counts additions, to try an event on input that may be incomplete
@@ -390,15 +405,7 @@ pub trait ReadTables {
     fn add_local(&mut self, uri: u32, s: &str) -> Result<u32>;
     fn prefix_count(&self, uri: u32) -> u32;
     fn add_prefix(&mut self, uri: u32, s: &str) -> Result<u32>;
-    fn rules(&self) -> crate::tables::ValueRules;
-    fn local_value_count(&self, name: NameId) -> u32;
-    fn global_value_count(&self) -> u32;
-    fn local_value(
-        &self,
-        name: NameId,
-        n: u32,
-    ) -> Option<crate::strings::ValueId>;
-    fn global_value(&self, n: u32) -> Option<crate::strings::ValueId>;
+    fn values(&self) -> &SessionTables<'_>;
     fn add_value(
         &mut self,
         name: NameId,
@@ -425,24 +432,8 @@ impl ReadTables for SessionTables<'_> {
     fn add_prefix(&mut self, uri: u32, s: &str) -> Result<u32> {
         SessionTables::add_prefix(self, uri, s)
     }
-    fn rules(&self) -> crate::tables::ValueRules {
-        SessionTables::rules(self)
-    }
-    fn local_value_count(&self, name: NameId) -> u32 {
-        SessionTables::local_value_count(self, name)
-    }
-    fn global_value_count(&self) -> u32 {
-        SessionTables::global_value_count(self)
-    }
-    fn local_value(
-        &self,
-        name: NameId,
-        n: u32,
-    ) -> Option<crate::strings::ValueId> {
-        SessionTables::local_value(self, name, n)
-    }
-    fn global_value(&self, n: u32) -> Option<crate::strings::ValueId> {
-        SessionTables::global_value(self, n)
+    fn values(&self) -> &SessionTables<'_> {
+        self
     }
     fn add_value(
         &mut self,

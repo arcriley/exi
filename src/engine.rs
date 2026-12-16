@@ -340,17 +340,6 @@ impl Table<'_> {
             Table::Ref(t) => t.table.count(prefix),
         }
     }
-
-    fn lookup(&self, parts: &[u32]) -> Option<Terminal> {
-        match self {
-            Table::Flat(prods) => match parts {
-                &[i] => prods.get(i as usize).map(|p| p.term),
-                _ => None,
-            },
-            Table::Borrowed(t) => t.lookup(parts),
-            Table::Ref(t) => t.table.lookup(parts),
-        }
-    }
 }
 
 /// Content event codes, their corresponding element declarations,
@@ -585,6 +574,8 @@ impl<'g> State<'g> {
     }
 
     /// The code table of the current state.
+    // Forcing this into every caller costs several KiB on the ESP32-C6.
+    #[cfg_attr(feature = "std", inline(always))]
     pub fn table(&self) -> Result<Table<'_>> {
         let Some(f) = self.stack.last() else {
             let informed_top =
@@ -852,14 +843,8 @@ impl<'g> State<'g> {
                 _ => Slot::Str,
             };
         }
-        if let Some(p) = self.iprod(t, code) {
-            if let Some(ty) = p.ty {
-                return if self.lexical() {
-                    Slot::Lexical(ty)
-                } else {
-                    Slot::Typed(ty)
-                };
-            }
+        if let Some(ty) = self.iprod(t, code).and_then(|p| p.ty) {
+            return self.typed_slot(ty);
         }
         if id == XSI_TYPE
             && !self.lexical()
@@ -878,11 +863,13 @@ impl<'g> State<'g> {
         if self.deviates(code) {
             return Slot::Str;
         }
-        match self.iprod(Terminal::CH, code).and_then(|p| p.ty) {
-            Some(ty) if self.lexical() => Slot::Lexical(ty),
-            Some(ty) => Slot::Typed(ty),
-            None => Slot::Str,
-        }
+        self.iprod(Terminal::CH, code)
+            .and_then(|p| p.ty)
+            .map_or(Slot::Str, |ty| self.typed_slot(ty))
+    }
+
+    fn typed_slot(&self, ty: SimpleTypeId) -> Slot {
+        if self.lexical() { Slot::Lexical(ty) } else { Slot::Typed(ty) }
     }
 
     /// Whether a declared CH leads to a state with an EE production.
@@ -970,6 +957,16 @@ impl<'g> State<'g> {
         *fresh = *fresh && attribute && *state == 0 && next == 0;
         *tag = *tag && attribute;
         *state = next;
+    }
+
+    pub fn follow_value(&mut self, next: u32, attribute: bool) -> Result<()> {
+        let Some(FrameKind::Informed { state, tag, fresh, .. }) =
+            self.stack.last_mut().map(|f| &mut f.kind)
+        else {
+            return Err(internal("typed value outside an informed element"));
+        };
+        Self::follow(state, tag, fresh, next, attribute);
+        Ok(())
     }
 
     fn content_of(&self, ty: TypeId) -> Result<u32> {

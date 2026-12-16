@@ -543,6 +543,9 @@ impl Session<'_> {
     /// name.
     fn apply(&mut self, dec: &mut Decoded) -> Result<()> {
         let term = dec.term.expect("decoded terminal");
+        if let Some(next) = dec.value_next {
+            return self.st.follow_value(next, term != Terminal::CH);
+        }
         let code = dec.code.expect("decoded event code");
         match term {
             Terminal::SE(_) | Terminal::SeUri(_) | Terminal::SeAny => {

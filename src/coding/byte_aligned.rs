@@ -207,6 +207,7 @@ impl<'a> ByteDecoder<'a> {
 /// octet: they must be 0, otherwise `ErrorKind::Grammar`, since the
 /// value is then out of range.
 impl Decoder for ByteDecoder<'_> {
+    #[inline]
     fn nbit(&mut self, _ch: Channel, width: u8) -> Result<u32> {
         super::check_width(width)?;
         let n = width.div_ceil(8) as usize;

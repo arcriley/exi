@@ -170,6 +170,7 @@ impl<'a> BodyDecoder<'a> {
 }
 
 impl Decoder for BodyDecoder<'_> {
+    #[inline]
     fn nbit(&mut self, ch: Channel, width: u8) -> Result<u32> {
         match self {
             BodyDecoder::Byte(d) => d.nbit(ch, width),

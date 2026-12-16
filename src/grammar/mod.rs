@@ -96,6 +96,7 @@ impl EventCode {
     ///
     /// When `parts` is empty or longer than 3: codes are built only by
     /// grammar code.
+    #[inline]
     pub const fn new(parts: &[u32]) -> Self {
         assert!(
             !parts.is_empty() && parts.len() <= 3,

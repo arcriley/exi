@@ -604,3 +604,38 @@ fn drain_reports_the_same_failing_position_as_next() -> Result<()> {
     }
     Ok(())
 }
+
+/// The reader must commit the typed transition only once, even if an
+/// attribute or character value straddles a refill or a block boundary.
+#[cfg(feature = "xsd")]
+#[test]
+fn strict_values_across_refills() -> Result<()> {
+    let strings = GlobalStrings::new(GlobalConfig::new())?;
+    let set = grammars(Some("reading.xsd"));
+    let g = set.attach(&strings)?;
+    let xml = br#"<reading xmlns="urn:sensor" unit="C"><temp>00257</temp></reading>"#;
+    let input = events_of_xml(&g, xml, false);
+    for coding in CODINGS {
+        for lexical in [false, true] {
+            let opts = Options::builder()
+                .coding(coding)
+                .strict(true)
+                .block_size(1)
+                .preserve(if lexical { Preserve::LEXICAL_VALUES } else { Preserve::empty() })
+                .build()?;
+            let wire = encode(&g, &opts, &input)?;
+            let mut expected = input.clone();
+            expected.retain(|e| !matches!(e, OwnedEvent::Namespace { .. }));
+            if !lexical {
+                expected[4] = OwnedEvent::Characters(exi::OwnedValue::Int(257));
+            }
+            let mut r: Reader = Reader::new(ReaderConfig::new(&g))?;
+            let mut bulk = Vec::<OwnedEvent>::new();
+            r.decode_all(&wire, &mut bulk)?;
+            assert_eq!(bulk, expected, "{coding:?}, lexical={lexical}");
+            let split = decode::<64>(&g, &wire, 1, Limits::new(), Sequence::Single)?;
+            assert_eq!(split, expected);
+        }
+    }
+    Ok(())
+}

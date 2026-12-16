@@ -109,6 +109,7 @@ pub fn write_uint<E: Encoder>(e: &mut E, ch: Channel, v: u64) -> Result<()> {
 /// assert_eq!(dec(&[0x80], 64).unwrap_err().kind(), ErrorKind::Truncated);
 /// # Ok::<(), exi::Error>(())
 /// ```
+#[inline]
 pub fn read_uint<D: Decoder>(
     d: &mut D,
     ch: Channel,

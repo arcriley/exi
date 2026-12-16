@@ -2,13 +2,13 @@
 
 ## Implementation results
 
-The reader now delivers ordinary events from [decoded fields](src/reader.rs#L632).
-Only events that must wait go through [queue storage](src/reader.rs#L1805).
+The reader now delivers ordinary events from [decoded fields](src/reader.rs#L635).
+Only events that must wait go through [queue storage](src/reader.rs#L1808).
 Pull and bulk delivery share [one grammar transition](src/reader.rs#L544).
 Local value hits use [one partition lookup](src/coding/names.rs#L366).
 
 Use `next()` for metadata or individual events, `decode_all` for a complete
-slice and [`drain`](src/reader.rs#L1181) to send buffered events to a sink.
+slice and [`drain`](src/reader.rs#L1184) to send buffered events to a sink.
 The CLI now uses bulk delivery. The generic `transcode` loop still uses
 `next()`. The bulk loop borrows the ring's two slices and returns to
 `next()` for incomplete events, new names needing a probe, spilled input,
@@ -41,6 +41,60 @@ In a separate run the pull and bulk times were 22.86 and 18.04 ms
 schema-less, and 15.76 and 11.90 ms with the strict schema. Both changes
 helped on this document. These are host results. The RISC-V build was
 checked, but board timings are still open.
+
+### Reusing the selected production
+
+When the grammar allows only one choice, the decoder can take it without
+reading any bits. For a typed attribute or text value in a flat strict
+grammar, the selected production already tells us both the datatype and
+the next state. The reader keeps that state until the value is accepted.
+This saves two lookups and lets the reader retry an incomplete value
+without advancing the grammar twice.
+
+In the local counting benchmark, the combined changes to event codes,
+inlining and typed values reduced `decode_all` time on orders as follows.
+The baseline already reused stored event codes. Each time is the mean
+of two five-batch medians, in alternating build order, on the same CPU.
+This benchmark includes the options document and inspects event data.
+
+| Schema | Alignment | Before (ms) | After (ms) | Time saved |
+|---|---|---:|---:|---:|
+| None | Byte | 16.33 | 13.96 | 14.5% |
+| None | Bit | 18.28 | 16.66 | 8.9% |
+| Strict | Byte | 11.61 | 8.40 | 27.6% |
+| Strict | Bit | 11.84 | 8.99 | 24.1% |
+
+### Comparing EXI decoders
+
+With Java 11 or later, run `fixtures/fetch-exificient.sh` once, then
+`cargo bench --bench throughput --features infer -- --exificient`.
+The benchmark writes `target/bench/exificient.csv`. Each row compares
+the same EXI bytes and options. The harness checks the ordered events,
+expanded names and values before reporting times. Strict mode removes
+indentation in these examples, so it delivers fewer events.
+
+Each timed run creates a reader, reads the bare header and counts events
+through the end of the document. Both libraries use in-memory input.
+XML parsing, schema inference, encoding, trace comparison, file I/O and
+warmup are outside the timer. The Java harness uses the EXIficient core
+decoder and warms up for at least two seconds per case.
+
+Median milliseconds per document over ten batches on one logical CPU
+of a Ryzen 5 5500U, using EXIficient 1.0.7 on Java 27 and a Rust release
+build. Each source document is about 1 MiB.
+
+| Input | Schema | Events | Byte libexi | Byte EXIficient | Bit libexi | Bit EXIficient |
+|---|---|---:|---:|---:|---:|---:|
+| Orders | None | 138,449 | 15.28 | 9.68 | 18.69 | 8.99 |
+| Orders | Strict | 107,604 | 8.26 | 7.30 | 8.84 | 7.15 |
+| SVG | None | 46,687 | 5.76 | 10.61 | 7.60 | 11.06 |
+| SVG | Strict | 38,234 | 4.73 | 9.56 | 5.59 | 10.21 |
+
+The largest gap is schema-less bit-packed orders. EXIficient decodes
+that stream in about half the time. On SVG, libexi leads in all four
+cases. Orders has roughly three times as many events as SVG. The next
+step is to isolate the cost of short attributes, string-table hits and
+event codes on that stream.
 
 ## Expectations versus reality at `563a471`
 

@@ -196,6 +196,9 @@ pub(crate) enum DVal {
 pub(crate) struct Decoded {
     pub term: Option<Terminal>,
     pub code: Option<EventCode>,
+    /// Next state of a typed AT or CH from a flat table. A split value
+    /// must finish decoding before the reader commits this transition.
+    pub value_next: Option<u32>,
     pub name: Option<(NameId, Option<u32>)>,
     pub value: DVal,
     pub slot: Option<Slot>,
@@ -214,6 +217,7 @@ impl Decoded {
     pub fn clear(&mut self) {
         self.term = None;
         self.code = None;
+        self.value_next = None;
         self.name = None;
         self.value = DVal::None;
         self.slot = None;
@@ -257,30 +261,44 @@ pub(crate) fn decode<D: Decoder, T: ReadTables + ?Sized>(
     defer: bool,
 ) -> Result<()> {
     let limits = st.limits;
-    let mut parts = [0; 3];
-    let mut len = 0;
-    let term = {
+    let (term, code, typed) = {
         let table = st.table()?;
-        loop {
-            let c = table.count(&parts[..len]);
-            if c == 0 {
+        let mut part = |count| {
+            if count == 0 {
                 return Err(err(
                     ErrorKind::Grammar,
                     "no event may follow here",
                 ));
             }
-            parts[len] = read_code_part(d, c)?;
-            len += 1;
-            if let Some(term) = table.lookup(&parts[..len]) {
-                break term;
-            }
-            if len == parts.len() {
-                return Err(internal("event code longer than three parts"));
+            if count == 1 { Ok(0) } else { read_code_part(d, count) }
+        };
+        let first = part(table.count(&[]))?;
+        if let super::Table::Flat(prods) = table {
+            let prod = &prods[first as usize];
+            (
+                prod.term,
+                EventCode::new(&[first]),
+                prod.ty.map(|ty| (ty, prod.next)),
+            )
+        } else {
+            let table = table.explicit().unwrap();
+            let mut parts = [first, 0, 0];
+            let mut len = 1;
+            loop {
+                if let Some((term, code)) = table.lookup(&parts[..len]) {
+                    break (term, code, None);
+                }
+                if len == parts.len() {
+                    return Err(internal(
+                        "event code longer than three parts",
+                    ));
+                }
+                parts[len] = part(table.count(&parts[..len]))?;
+                len += 1;
             }
         }
     };
     out.term = Some(term);
-    let code = EventCode::new(&parts[..len]);
     out.code = Some(code);
     let prefixes = st.prefixes();
     let qname = |d: &mut D,
@@ -309,29 +327,33 @@ pub(crate) fn decode<D: Decoder, T: ReadTables + ?Sized>(
         Terminal::SE(_) | Terminal::SeUri(_) | Terminal::SeAny => {
             out.name = Some(qname(d, t, term)?);
         }
-        Terminal::AT(_) | Terminal::AtUri(_) | Terminal::AtAny => {
-            let (id, p) = qname(d, t, term)?;
-            out.name = Some((id, p));
-            let slot = st.at_slot(term, code, id);
+        Terminal::AT(_)
+        | Terminal::AtUri(_)
+        | Terminal::AtAny
+        | Terminal::CH => {
+            let id = if term == Terminal::CH {
+                st.stack
+                    .last()
+                    .ok_or_else(|| internal("CH outside an element"))?
+                    .name
+            } else {
+                let (id, p) = qname(d, t, term)?;
+                out.name = Some((id, p));
+                id
+            };
+            let slot = match typed {
+                Some((ty, next)) => {
+                    out.value_next = Some(next);
+                    st.typed_slot(ty)
+                }
+                None if term == Terminal::CH => st.ch_slot(code),
+                None => st.at_slot(term, code, id),
+            };
             out.slot = Some(slot);
             if defer && in_value_channel(slot, id) {
                 out.deferred = true;
             } else {
                 out.value = decode_value(st, d, t, slot, id, &mut out.text)?;
-            }
-        }
-        Terminal::CH => {
-            let f = st
-                .stack
-                .last()
-                .ok_or_else(|| internal("CH outside an element"))?;
-            let slot = st.ch_slot(code);
-            out.slot = Some(slot);
-            if defer && in_value_channel(slot, f.name) {
-                out.deferred = true;
-            } else {
-                out.value =
-                    decode_value(st, d, t, slot, f.name, &mut out.text)?;
             }
         }
         Terminal::NS => out.ns = Some(names::read_ns(d, t, &limits)?),

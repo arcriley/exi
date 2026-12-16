@@ -185,21 +185,21 @@ impl CodeTable {
             .and_then(|suffix| suffix.first())
             .map_or(0, |part| part + 1)
     }
-    /// The production whose code is exactly `parts`, if any. When
+    /// The production and its code for exactly `parts`, if any. When
     /// `parts` is the prefix of longer codes, returns `None`: read
     /// another part.
-    pub fn lookup(&self, parts: &[u32]) -> Option<Terminal> {
+    pub fn lookup(&self, parts: &[u32]) -> Option<(Terminal, EventCode)> {
         if let [first] = parts {
             if let Some((term, code)) = self.entries.get(*first as usize) {
                 if code.parts() == parts {
-                    return Some(*term);
+                    return Some((*term, *code));
                 }
             }
         }
         self.entries
             .binary_search_by(|(_, c)| c.parts().cmp(parts))
             .ok()
-            .map(|i| self.entries[i].0)
+            .map(|i| self.entries[i])
     }
 }
 
@@ -482,6 +482,10 @@ mod tests {
         let st = ElementGrammar::new(all).start_tag().clone();
         assert_eq!(st.code(Terminal::SC), Some(EventCode::new(&[0, 3])));
         assert_eq!(st.code(Terminal::PI), Some(EventCode::new(&[0, 7, 1])));
+        assert_eq!(st.lookup(&[0, 7]), None);
+        for &(term, code) in st.entries() {
+            assert_eq!(st.lookup(code.parts()), Some((term, code)));
+        }
         assert_eq!((st.count(&[0]), st.count(&[0, 7])), (8, 2));
         let only_pis = Keep { pis: true, ..Keep::default() };
         let st = ElementGrammar::new(only_pis).start_tag().clone();
@@ -496,6 +500,9 @@ mod tests {
         let mut g = ElementGrammar::new(Keep::default());
         let mut budget = 1;
         g.learn_start_tag(Learn::CH, &mut budget)?;
+        for &(term, code) in g.start_tag().entries() {
+            assert_eq!(g.start_tag().lookup(code.parts()), Some((term, code)));
+        }
         assert_eq!(budget, 0);
         let err = g
             .learn_start_tag(

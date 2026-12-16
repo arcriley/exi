@@ -33,9 +33,13 @@
 //! case as before it. The harness checks this and reports a case that leaves strings
 //! behind, because a growing pool would change the times of the cases after it.
 //!
-//! This harness uses only the standard library, so `cargo bench` needs no downloads.
+//! For a separate in-memory comparison, run `fixtures/fetch-exificient.sh` once,
+//! then `cargo bench --bench throughput --features infer -- --exificient`.
+//! Only this mode requires Java 11+ and the fixture jars. It checks event traces
+//! before comparing medians and writes `target/bench/exificient.csv`.
 
 mod common;
+mod exificient;
 
 use std::cell::RefCell;
 use std::fmt::Write as _;
@@ -76,31 +80,12 @@ impl Bench<'_> {
     }
 
     /// Times `f`, which handles `bytes` octets of input per run.
-    fn run(&self, name: &str, bytes: usize, mut f: impl FnMut()) {
+    fn run(&self, name: &str, bytes: usize, f: impl FnMut()) {
         if !self.wanted(name) {
             return;
         }
         let pool = live(self.strings);
-        // Warm up, and find how many runs make a sample of about 100 ms.
-        let start = Instant::now();
-        let mut runs = 0u32;
-        while start.elapsed() < Duration::from_millis(200) || runs < 2 {
-            f();
-            runs += 1;
-        }
-        let per = start.elapsed() / runs;
-        let n = ((Duration::from_millis(100).as_nanos() / per.as_nanos().max(1)) as u32).max(1);
-        let s = Stats::of(
-            (0..10)
-                .map(|_| {
-                    let t = Instant::now();
-                    for _ in 0..n {
-                        f();
-                    }
-                    t.elapsed() / n
-                })
-                .collect(),
-        );
+        let (n, s) = measure(f);
         let mbs = bytes as f64 / s.median.as_secs_f64() / 1e6;
         let grew = live(self.strings).saturating_sub(pool);
         let note = if grew > 0 {
@@ -122,6 +107,30 @@ impl Bench<'_> {
             s.max.as_nanos()
         );
     }
+}
+
+fn measure(mut f: impl FnMut()) -> (u32, Stats) {
+    // Warm up, and find how many runs make a sample of about 100 ms.
+    let start = Instant::now();
+    let mut runs = 0u32;
+    while start.elapsed() < Duration::from_millis(200) || runs < 2 {
+        f();
+        runs += 1;
+    }
+    let per = start.elapsed() / runs;
+    let n = ((Duration::from_millis(100).as_nanos() / per.as_nanos().max(1)) as u32).max(1);
+    let s = Stats::of(
+        (0..10)
+            .map(|_| {
+                let t = Instant::now();
+                for _ in 0..n {
+                    f();
+                }
+                t.elapsed() / n
+            })
+            .collect(),
+    );
+    (n, s)
 }
 
 fn fmt(d: Duration) -> String {
@@ -341,10 +350,14 @@ fn case(b: &Bench<'_>, name: &str, xml: &[u8]) {
         },
     );
     let set = l.grammars().unwrap();
-    let exig = set.to_exig().unwrap();
-    b.run(&format!("exig-load {name} inferred"), exig.len(), || {
-        black_box(GrammarSet::from_exig(&exig).unwrap());
-    });
+    #[cfg(feature = "exig")]
+    let exig = {
+        let bytes = set.to_exig().unwrap();
+        b.run(&format!("exig-load {name} inferred"), bytes.len(), || {
+            black_box(GrammarSet::from_exig(&bytes).unwrap());
+        });
+        bytes.len()
+    };
     let gs = set.attach(strings).unwrap();
     for (cname, coding) in codings() {
         let o = opts(coding, true);
@@ -366,7 +379,9 @@ fn case(b: &Bench<'_>, name: &str, xml: &[u8]) {
         });
     }
     if b.wanted("size") || b.words.is_empty() {
-        println!("{:48} {sizes}, exig {}", format!("size {name}"), exig.len());
+        #[cfg(feature = "exig")]
+        let _ = write!(sizes, ", exig {exig}");
+        println!("{:48} {sizes}", format!("size {name}"));
     }
 }
 
@@ -405,14 +420,17 @@ fn schemas(b: &Bench<'_>) {
     b.run("compile xhtml5-1.xsd", xsd.len(), || {
         black_box(GrammarSet::from_xsd(&xsd).unwrap());
     });
-    let exig = std::fs::read(common::package("schemas/xhtml5-1.exig")).unwrap();
-    b.run("exig-load xhtml5-1.exig", exig.len(), || {
-        black_box(GrammarSet::from_exig(&exig).unwrap());
-    });
-    let set = GrammarSet::from_exig(&exig).unwrap();
-    b.run("attach xhtml5-1.exig", exig.len(), || {
-        black_box(set.attach(b.strings).unwrap());
-    });
+    #[cfg(feature = "exig")]
+    {
+        let exig = std::fs::read(common::package("schemas/xhtml5-1.exig")).unwrap();
+        b.run("exig-load xhtml5-1.exig", exig.len(), || {
+            black_box(GrammarSet::from_exig(&exig).unwrap());
+        });
+        let set = GrammarSet::from_exig(&exig).unwrap();
+        b.run("attach xhtml5-1.exig", exig.len(), || {
+            black_box(set.attach(b.strings).unwrap());
+        });
+    }
 }
 
 // ----- the generated documents -----
@@ -577,6 +595,10 @@ fn main() {
     }
     // cargo passes --bench; words are the filter.
     let strings = GlobalStrings::new(GlobalConfig::new()).unwrap();
+    if args.iter().any(|a| a == "--exificient") {
+        exificient::run(&strings);
+        return;
+    }
     let b = Bench {
         words: args.into_iter().filter(|a| !a.starts_with('-')).collect(),
         strings: &strings,

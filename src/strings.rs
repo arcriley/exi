@@ -81,13 +81,13 @@
 //! | Part | Representation |
 //! |---|---|
 //! | Arena | A `Vec` of chunks, each a `Box<[u8]>` of `chunk_bytes`. Each string is stored contiguously, followed by one NUL byte that its length does not count, so C callers can use it directly. A string longer than `chunk_bytes − 1` bytes gets a chunk of its own, exactly `len + 1` bytes. A string that does not fit in the rest of the current chunk starts a new chunk; the unused tail is counted in [`TableStats::free_bytes`] |
-//! | Entry, per id | `{ chunk: u32, start: u32, len: u32, cap: u32, hash: u32, refs: u32 }`. `cap` is the slot size in bytes (at least `len + 1`). `refs == 0` marks a free entry |
-//! | Index | A Swiss table (`hashbrown::HashMap`, hasher `rustc_hash::FxBuildHasher`) from the key of a string's hash to every id with that key. The key is `hash::key16` of `hash::hash32` with `hash_bits(16)`, or the full `hash32` with `hash_bits(32)`. The value is one id inline (the usual case) or a short list when keys collide |
+//! | Entry, per id | `{ chunk: u32, start: u32, len: u32, cap: u32, hash: u32, refs: u32, next: u32 }`. `cap` is the slot size in bytes (at least `len + 1`). `refs == 0` marks a free entry |
+//! | Index | A Swiss table (`hashbrown::HashMap`, hasher `rustc_hash::FxBuildHasher`) from the key of a string's hash to every id with that key. The key is `hash::key16` of `hash::hash32` with `hash_bits(16)`, or the full `hash32` with `hash_bits(32)`. The value is the newest id. Each entry links to the next id with the same key, or `u32::MAX` at the end |
 //! | Free lists | Freed entries by size class: class `k` holds slots with `cap` in `[2^k, 2^(k+1))`. A new string of `n + 1` bytes takes, in this order: a freed slot from the smallest non-empty class `k` with `2^k ≥ n + 1`, with its id; a freed id whose slot went with its chunk, with fresh bytes; a new id with fresh bytes |
 //! | Chunk release | Each chunk counts its live strings. When the count reaches 0, the chunk's slots leave the free lists and the chunk is returned to the allocator; if it is the chunk being appended to, its write position goes back to 0 instead. So memory follows the live strings without a compaction step, which could never run anyway: compacting needs `&mut`, and every holder of a reference borrows the tables |
 //!
 //! Lookup: hash the string, find its key, and for each id listed
-//! compare the length, then the bytes. Insertion: store the bytes and
+//! compare the full hash, length and bytes. Insertion: store the bytes and
 //! NUL, fill an entry, add the id under its key. Freeing: remove the id
 //! from its key's list, move the entry to its free list.
 //!
@@ -259,10 +259,9 @@ impl GlobalConfig {
             max_strings: 4_096,
         }
     }
-    /// Width of the index key: 16 (default) or 32. Beyond about 30 000
-    /// strings in one table, 16-bit keys give collision lists of more
-    /// than one id on average; 32-bit keys keep them short for millions
-    /// of strings, at the cost of a larger index.
+    /// Width of the index key, 16 (default) or 32. With many thousands
+    /// of strings, 32-bit keys keep the lists short at the cost of a
+    /// larger index.
     ///
     /// ```
     /// use exi::strings::GlobalConfig;
@@ -1063,28 +1062,17 @@ struct Entry {
     cap: u32,
     hash: u32,
     refs: u32,
+    next: u32,
 }
 
-enum Ids {
-    One(u32),
-    Many(Vec<u32>),
-}
-
-impl Ids {
-    fn as_slice(&self) -> &[u32] {
-        match self {
-            Ids::One(i) => core::slice::from_ref(i),
-            Ids::Many(v) => v,
-        }
-    }
-}
+const NO_ID: u32 = u32::MAX;
 
 struct Inner {
     chunks: Vec<Option<Chunk>>,
     current: u32,
     write_pos: u32,
     entries: Vec<Entry>,
-    index: HashMap<u32, Ids, FxBuildHasher>,
+    index: HashMap<u32, u32, FxBuildHasher>,
     free_slots: [Vec<u32>; 32],
     free_mask: u32,
     slotless: Vec<u32>,
@@ -1147,11 +1135,15 @@ impl Inner {
     }
 
     fn find(&self, cfg: &GlobalConfig, s: &[u8], h: u32) -> Option<u32> {
-        let ids = self.index.get(&Self::key(cfg, h))?;
-        ids.as_slice().iter().copied().find(|&id| {
+        let mut id = *self.index.get(&Self::key(cfg, h))?;
+        while id != NO_ID {
             let e = &self.entries[id as usize];
-            e.refs > 0 && e.len as usize == s.len() && self.bytes(e) == s
-        })
+            if e.hash == h && e.len as usize == s.len() && self.bytes(e) == s {
+                return Some(id);
+            }
+            id = e.next;
+        }
+        None
     }
 
     fn put_chunk(&mut self, c: Chunk) -> u32 {
@@ -1255,35 +1247,22 @@ impl Inner {
         }
     }
 
-    fn index_insert(&mut self, key: u32, id: u32) {
-        match self.index.get_mut(&key) {
-            None => {
-                self.index.insert(key, Ids::One(id));
-            }
-            Some(ids) => match ids {
-                Ids::One(other) => *ids = Ids::Many(alloc::vec![*other, id]),
-                Ids::Many(v) => v.push(id),
-            },
-        }
-    }
-
     fn index_remove(&mut self, key: u32, id: u32) {
-        let remove_key = match self.index.get_mut(&key) {
-            None => false,
-            Some(Ids::One(other)) => *other == id,
-            Some(ids @ Ids::Many(_)) => {
-                if let Ids::Many(v) = ids {
-                    v.retain(|&x| x != id);
-                    if v.len() == 1 {
-                        *ids = Ids::One(v[0]);
-                    }
-                }
-                false
+        let next = self.entries[id as usize].next;
+        let head = self.index.get_mut(&key).expect("live string");
+        if *head == id {
+            if next == NO_ID {
+                self.index.remove(&key);
+            } else {
+                *head = next;
             }
-        };
-        if remove_key {
-            self.index.remove(&key);
+            return;
         }
+        let mut prev = *head as usize;
+        while self.entries[prev].next != id {
+            prev = self.entries[prev].next as usize;
+        }
+        self.entries[prev].next = next;
     }
 
     /// Checks the limits for one more string of `len` bytes.
@@ -1360,6 +1339,7 @@ impl Inner {
             cap: 0,
             hash: 0,
             refs: 0,
+            next: NO_ID,
         });
         Ok((self.entries.len() - 1) as u32)
     }
@@ -1392,12 +1372,12 @@ impl Inner {
         h: u32,
     ) -> u32 {
         self.write_bytes(chunk, start + len, &[0]);
+        let next = self.index.insert(Self::key(cfg, h), id).unwrap_or(NO_ID);
         self.entries[id as usize] =
-            Entry { chunk, start, len, cap, hash: h, refs: 1 };
+            Entry { chunk, start, len, cap, hash: h, refs: 1, next };
         self.chunks[chunk as usize].as_mut().expect("chunk").live += 1;
         self.live_strings += 1;
         self.live_bytes += len as u64 + 1;
-        self.index_insert(Self::key(cfg, h), id);
         id
     }
 
@@ -1559,7 +1539,13 @@ impl Inner {
             longest_list: self
                 .index
                 .values()
-                .map(|ids| ids.as_slice().len() as u32)
+                .map(|&head| {
+                    core::iter::successors(Some(head), |&id| {
+                        let next = self.entries[id as usize].next;
+                        (next != NO_ID).then_some(next)
+                    })
+                    .count() as u32
+                })
                 .max()
                 .unwrap_or(0),
         }
@@ -1678,6 +1664,25 @@ fn give_back(inner: &mut Inner, chunk: u32, start: u32, cap: u32, kept: u32) {
 #[cfg(test)]
 mod collision_tests {
     #[test]
+    fn identical_hashes_survive_batch_removal() -> crate::Result<()> {
+        let cfg = super::GlobalConfig::new().hash_bits(32);
+        let mut table = super::Inner::new();
+        // Force the same full hash and length for three different strings.
+        for byte in b"abc" {
+            let (id, chunk, start, cap) = table.take_slot(&cfg, 1)?;
+            table.write_bytes(chunk, start, &[*byte]);
+            table.commit(&cfg, id, chunk, start, cap, 1, 42);
+        }
+        let find = |s| table.find(&cfg, s, 42).unwrap();
+        let (a, b, c) = (find(b"a"), find(b"b"), find(b"c"));
+        table.release_all(&cfg, [b, a]);
+        assert_eq!(table.find(&cfg, b"b", 42), None);
+        assert_eq!(table.find(&cfg, b"c", 42), Some(c));
+        assert_eq!(table.stats().longest_list, 1);
+        Ok(())
+    }
+
+    #[test]
     fn colliding_strings_stay_distinct() -> crate::Result<()> {
         use crate::strings::{GlobalConfig, GlobalStrings, hash};
         let mut seen = alloc::collections::BTreeMap::new();
@@ -1696,6 +1701,15 @@ mod collision_tests {
             (Some(hx.id()), Some(hy.id()))
         );
         assert_eq!(g.values().stats().longest_list, 2);
+        drop(hx);
+        assert_eq!(g.values().get(&x), None);
+        assert_eq!(g.values().get(&y), Some(hy.id()));
+        let hx = g.values().intern(&x)?;
+        drop(hx);
+        assert_eq!(g.values().get(&y), Some(hy.id()));
+        assert_eq!(g.values().stats().longest_list, 1);
+        drop(hy);
+        assert_eq!(g.values().stats().longest_list, 0);
         Ok(())
     }
 }

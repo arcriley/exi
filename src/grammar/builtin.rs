@@ -170,9 +170,10 @@ impl CodeTable {
     }
     /// The number of values the part after `prefix` takes (`prefix`
     /// empty: the first part).
+    #[inline]
     pub fn count(&self, prefix: &[u32]) -> u32 {
         if prefix.is_empty() {
-            return self.entries.last().map_or(0, |(_, c)| c.parts()[0] + 1);
+            return self.entries.last().map_or(0, |(_, c)| c.parts[0] + 1);
         }
         let depth = prefix.len();
         let end = self.entries.partition_point(|(_, c)| {
@@ -188,11 +189,12 @@ impl CodeTable {
     /// The production and its code for exactly `parts`, if any. When
     /// `parts` is the prefix of longer codes, returns `None`: read
     /// another part.
+    #[inline]
     pub fn lookup(&self, parts: &[u32]) -> Option<(Terminal, EventCode)> {
         if let [first] = parts {
             if let Some((term, code)) = self.entries.get(*first as usize) {
-                if code.parts() == parts {
-                    return Some((*term, *code));
+                if code.parts[0] == *first {
+                    return (code.len() == 1).then_some((*term, *code));
                 }
             }
         }

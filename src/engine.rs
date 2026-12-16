@@ -304,13 +304,19 @@ impl Table<'_> {
     }
 
     pub fn matched(&self, term: Terminal) -> Option<WriteCode> {
-        let code = match self {
-            Table::Flat(prods) => prods.iter().position(|p| p.term == term)
-                .map(|i| EventCode::new(&[i as u32])),
-            Table::Borrowed(t) => t.code(term),
-            Table::Ref(t) => return t.matched(term),
-        }?;
-        Some(WriteCode::new(code, |p| self.count(p)))
+        match self {
+            Table::Flat(prods) => {
+                let i = prods.iter().position(|p| p.term == term)?;
+                Some(WriteCode {
+                    code: EventCode::new(&[i as u32]),
+                    widths: [crate::coding::width(prods.len() as u32), 0, 0],
+                })
+            }
+            Table::Borrowed(t) => {
+                Some(WriteCode::new(t.code(term)?, |p| t.count(p)))
+            }
+            Table::Ref(t) => t.matched(term),
+        }
     }
 
     #[cfg(all(test, feature = "std"))]
@@ -332,6 +338,7 @@ impl Table<'_> {
         }
     }
 
+    #[inline]
     pub fn count(&self, prefix: &[u32]) -> u32 {
         match self {
             Table::Flat(prods) if prefix.is_empty() => prods.len() as u32,
@@ -829,7 +836,18 @@ impl<'g> State<'g> {
 
     /// How the value of an AT event with terminal `t`, code `code` and
     /// name `id` is coded.
+    #[inline]
     pub fn at_slot(&self, t: Terminal, code: EventCode, id: NameId) -> Slot {
+        if matches!(
+            self.stack.last().map(|f| f.kind),
+            Some(FrameKind::Builtin { .. })
+        ) {
+            return if id == XSI_TYPE && !self.lexical() {
+                Slot::QName
+            } else {
+                Slot::Str
+            };
+        }
         if self.opts.strict() {
             if let Some(s) = self.xsi_slot(t) {
                 return s;
@@ -843,19 +861,9 @@ impl<'g> State<'g> {
                 _ => Slot::Str,
             };
         }
-        if let Some(ty) = self.iprod(t, code).and_then(|p| p.ty) {
-            return self.typed_slot(ty);
-        }
-        if id == XSI_TYPE
-            && !self.lexical()
-            && matches!(
-                self.stack.last().map(|f| f.kind),
-                Some(FrameKind::Builtin { .. })
-            )
-        {
-            return Slot::QName;
-        }
-        Slot::Str
+        self.iprod(t, code)
+            .and_then(|p| p.ty)
+            .map_or(Slot::Str, |ty| self.typed_slot(ty))
     }
 
     /// How the value of a CH event with code `code` is coded.
@@ -1089,50 +1097,43 @@ impl<'g> State<'g> {
 
     /// AT with terminal `t`, code `code` and name `id` (not xsi:type
     /// nor xsi:nil in an informed state).
+    #[inline]
     pub fn on_at(
         &mut self,
         t: Terminal,
         code: EventCode,
         id: NameId,
     ) -> Result<()> {
-        let dev = self.deviates(code);
-        // An untyped value of a declared attribute follows its declared
-        // production. Other added attributes leave the state alone.
-        if dev && !(code.len() == 3 && matches!(t, Terminal::AT(_))) {
-            return Ok(());
-        }
-        let next = self.iprod(t, code).map(|p| p.next);
         let f = self
             .stack
-            .last_mut()
+            .last()
             .ok_or_else(|| internal("AT outside an element"))?;
-        match &mut f.kind {
-            FrameKind::Builtin { grammar, content: false } => {
-                if t == Terminal::AtAny {
-                    let g = &mut self.elems.grammars[*grammar];
-                    let l = if id == XSI_TYPE {
-                        Learn::XsiType(id)
-                    } else {
-                        Learn::AT(id)
-                    };
-                    g.learn_start_tag(l, &mut self.budget)?;
-                }
-                Ok(())
+        if let FrameKind::Builtin { grammar, content } = f.kind {
+            if content {
+                return Err(internal("AT in element content"));
             }
-            FrameKind::Builtin { content: true, .. } => {
-                Err(internal("AT in element content"))
+            if t == Terminal::AtAny {
+                let g = &mut self.elems.grammars[grammar];
+                let l = if id == XSI_TYPE {
+                    Learn::XsiType(id)
+                } else {
+                    Learn::AT(id)
+                };
+                g.learn_start_tag(l, &mut self.budget)?;
             }
-            FrameKind::Informed { state, tag, fresh, .. } => {
-                Self::follow(
-                    state,
-                    tag,
-                    fresh,
-                    next.ok_or_else(|| internal("AT without a production"))?,
-                    true,
-                );
-                Ok(())
-            }
+            return Ok(());
         }
+        // An untyped value of a declared attribute follows its declared
+        // production. Other added attributes leave the state alone.
+        if code.len() > 1
+            && !(code.len() == 3 && matches!(t, Terminal::AT(_)))
+        {
+            return Ok(());
+        }
+        let prod = self
+            .iprod(t, code)
+            .ok_or_else(|| internal("AT without a production"))?;
+        self.follow_value(prod.next, true)
     }
 
     /// Checks the strict xsi:type cast. Readers report a grammar error

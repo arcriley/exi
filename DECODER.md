@@ -64,6 +64,66 @@ This benchmark includes the options document and inspects event data.
 | Strict | Byte | 11.61 | 8.40 | 27.6% |
 | Strict | Bit | 11.84 | 8.99 | 24.1% |
 
+### Bit reads and learned attributes
+
+The bit reader now shares one word load with the ASCII scanner. A value
+can span up to five bytes. At a buffer boundary the reader copies just
+the bytes it needs. For built-in grammars, an attribute already learned
+usually needs neither a datatype lookup nor a change of state. The
+reader and writer handle those attributes before looking for a schema
+production. The special QName rule for `xsi:type` still applies. In a
+flat strict grammar the writer derives the single event code width
+directly from the production count.
+
+The throughput benchmark ran on orders in alternating build order
+(before, after, after, before). Each time is the mean of two ten-batch
+medians in milliseconds. `decode-all` includes the options document.
+`encode` includes XML parsing. Run `cargo bench --bench throughput
+--features infer -- orders` to measure both.
+
+| Schema | Coding | decode-all before → after | encode before → after |
+|---|---|---:|---:|
+| None | Byte | 14.60 → 14.04 | 40.79 → 39.35 |
+| None | Bit | 16.92 → 15.48 | 40.00 → 40.02 |
+| None | Compression | 46.67 → 45.22 | 63.59 → 61.29 |
+| Strict | Byte | 8.29 → 8.33 | 38.06 → 36.07 |
+| Strict | Bit | 8.96 → 8.67 | 36.78 → 36.28 |
+| Strict | Compression | 25.83 → 24.93 | 45.72 → 44.31 |
+
+### String table collisions
+
+The old global index allocated a vector when two strings shared a
+16-bit key. Each key now stores one ID. Each entry uses four more bytes
+to link to the next ID with that key. Lookup checks the full 32-bit hash
+and length before comparing bytes. A hash match alone cannot establish
+that the strings are equal.
+
+The local allocation test decoded schema-less bit-packed input with
+a fresh global string pool and a counting sink. Peak heap counts live
+bytes requested from the allocator above the starting level, including
+grammar attachment and reader creation. The input was already in memory.
+Calls include allocations and reallocations.
+
+| Input | Calls before → after | Peak KiB before → after |
+|---|---:|---:|
+| 25,000 identical lines | 96 → 96 | 69 → 68 |
+| 25,000 lines with a different number per line | 6,063 → 183 | 2,931 → 2,291 |
+| Orders | 1,946 → 279 | 2,855 → 2,215 |
+| SVG | 845 → 549 | 1,424 → 1,263 |
+
+Repeating the alternating throughput comparison on orders with just the
+index change gave the following times in milliseconds. The bit-packed
+schema-less decode gain was small relative to variation across runs.
+
+| Schema | Coding | decode-all before → after | encode before → after |
+|---|---|---:|---:|
+| None | Byte | 15.12 → 13.22 | 39.29 → 37.70 |
+| None | Bit | 15.73 → 15.23 | 40.40 → 37.59 |
+| None | Compression | 45.33 → 44.22 | 61.45 → 60.51 |
+| Strict | Byte | 8.40 → 8.19 | 36.37 → 36.50 |
+| Strict | Bit | 8.64 → 8.56 | 36.70 → 35.63 |
+| Strict | Compression | 25.24 → 23.68 | 44.67 → 44.37 |
+
 ### Comparing EXI decoders
 
 With Java 11 or later, run `fixtures/fetch-exificient.sh` once, then
@@ -85,16 +145,15 @@ build. Each source document is about 1 MiB.
 
 | Input | Schema | Events | Byte libexi | Byte EXIficient | Bit libexi | Bit EXIficient |
 |---|---|---:|---:|---:|---:|---:|
-| Orders | None | 138,449 | 15.28 | 9.68 | 18.69 | 8.99 |
-| Orders | Strict | 107,604 | 8.26 | 7.30 | 8.84 | 7.15 |
-| SVG | None | 46,687 | 5.76 | 10.61 | 7.60 | 11.06 |
-| SVG | Strict | 38,234 | 4.73 | 9.56 | 5.59 | 10.21 |
+| Orders | None | 138,449 | 13.51 | 8.95 | 15.09 | 8.30 |
+| Orders | Strict | 107,604 | 8.26 | 6.36 | 8.71 | 6.71 |
+| SVG | None | 46,687 | 5.60 | 9.99 | 6.88 | 11.57 |
+| SVG | Strict | 38,234 | 4.46 | 9.05 | 5.28 | 10.70 |
 
-The largest gap is schema-less bit-packed orders. EXIficient decodes
-that stream in about half the time. On SVG, libexi leads in all four
-cases. Orders has roughly three times as many events as SVG. The next
-step is to isolate the cost of short attributes, string-table hits and
-event codes on that stream.
+The largest gap is schema-less bit-packed orders. Libexi takes 6.79 ms
+longer than EXIficient. Switching to byte alignment saves libexi 1.58 ms,
+so bit unpacking alone cannot explain the gap. On SVG, libexi leads in
+all four cases. Orders has roughly three times as many events as SVG.
 
 ## Expectations versus reality at `563a471`
 

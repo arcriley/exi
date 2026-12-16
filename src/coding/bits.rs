@@ -258,6 +258,17 @@ impl<'a> BitDecoder<'a> {
     fn len_bits(&self) -> u64 {
         8 * (self.first.len() + self.second.len()) as u64
     }
+    // The next 57 bits are contiguous at every starting offset.
+    #[inline]
+    fn word(&self) -> Option<u64> {
+        let i = (self.bit / 8) as usize;
+        let tail = if i < self.first.len() {
+            &self.first[i..]
+        } else {
+            self.second.get(i - self.first.len()..)?
+        };
+        Some(u64::from_be_bytes(*tail.first_chunk()?) << (self.bit % 8))
+    }
     fn octet(&self, i: usize) -> u8 {
         if i < self.first.len() {
             self.first[i]
@@ -270,24 +281,26 @@ impl<'a> BitDecoder<'a> {
 impl Decoder for BitDecoder<'_> {
     fn nbit(&mut self, _ch: Channel, width: u8) -> Result<u32> {
         super::check_width(width)?;
-        if self.bit + width as u64 > self.len_bits() {
+        let end = self.bit.saturating_add(width as u64);
+        if end > self.len_bits() {
             return Err(Error::new(
                 ErrorKind::Truncated,
                 "input ends inside an n-bit value",
             ));
         }
-        let mut v: u64 = 0;
-        let mut need = width as u32;
-        while need > 0 {
-            let off = (self.bit % 8) as u32;
-            let take = (8 - off).min(need);
-            let octet = self.octet((self.bit / 8) as usize) as u32;
-            let part = (octet >> (8 - off - take)) & ((1 << take) - 1);
-            v = (v << take) | part as u64;
-            need -= take;
-            self.bit += take as u64;
+        if width == 0 {
+            return Ok(0);
         }
-        Ok(v as u32)
+        let word = self.word().unwrap_or_else(|| {
+            // A ring boundary or the last few octets of the input.
+            let start = (self.bit / 8) as usize;
+            let n = end.div_ceil(8) as usize - start;
+            let mut buf = [0; 8];
+            super::copy_split(self.first, self.second, start, &mut buf[..n]);
+            u64::from_be_bytes(buf) << (self.bit % 8)
+        });
+        self.bit = end;
+        Ok((word >> (64 - width)) as u32)
     }
     fn take_ascii(
         &mut self,
@@ -297,19 +310,7 @@ impl Decoder for BitDecoder<'_> {
     ) -> usize {
         let mut taken = 0;
         while max - taken >= 7 {
-            // Eight contiguous octets hold seven complete characters
-            // at every bit offset. The scalar path handles split input.
-            let i = (self.bit / 8) as usize;
-            let tail = if i < self.first.len() {
-                &self.first[i..]
-            } else {
-                let Some(s) = self.second.get(i - self.first.len()..) else {
-                    break;
-                };
-                s
-            };
-            let Some(chunk) = tail.first_chunk() else { break };
-            let word = u64::from_be_bytes(*chunk) << (self.bit % 8);
+            let Some(word) = self.word() else { break };
             if word & 0x8080_8080_8080_8000 != 0 {
                 break;
             }
@@ -350,5 +351,33 @@ impl Decoder for BitDecoder<'_> {
     }
     fn bit_position(&self) -> u64 {
         self.bit
+    }
+}
+
+#[test]
+fn every_width_across_split_input() {
+    let data = [0x29, 0x6a, 0x31, 0xff, 0x80, 0x43, 0xd2, 0x52, 0xbc];
+    for split in 0..=data.len() {
+        let (a, b) = data.split_at(split);
+        for start in 0..=data.len() * 8 {
+            let mut expected = 0u32;
+            for width in 0..=32 {
+                let end = start + width as usize;
+                let mut d = BitDecoder::split(a, b, start as u64);
+                let got = d.nbit(Channel::Structure, width);
+                if end > data.len() * 8 {
+                    assert_eq!(got.unwrap_err().kind(), ErrorKind::Truncated);
+                    assert_eq!(d.bit_position(), start as u64);
+                    break;
+                }
+                if width != 0 {
+                    let i = end - 1;
+                    let bit = (data[i / 8] >> (7 - i % 8)) & 1;
+                    expected = (expected << 1) | u32::from(bit);
+                }
+                assert_eq!(got.unwrap(), expected);
+                assert_eq!(d.bit_position(), end as u64);
+            }
+        }
     }
 }

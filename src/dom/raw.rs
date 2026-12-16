@@ -305,21 +305,34 @@ impl Extra {
 /// Element box: `RawNode` plus slot and optional wanted `PrefixId`
 /// (`NO_ID` when none). Names are held as reference-counted ids in
 /// `raw.uriId` and `raw.localId`.
-#[repr(C)]
+///
+/// `align(8)`: the arena bumps by `size_of`, so every box must be a
+/// multiple of 8 bytes. On 64-bit targets this changes nothing; on
+/// 32-bit targets (ESP32-C6, RISC-V) it pads the box to 8.
+#[repr(C, align(8))]
 pub(crate) struct ElemBox {
     pub raw: RawNode,
     pub slot: u32,
     pub want_prefix: u32,
 }
 
-#[repr(C)]
+/// Node box: `RawNode` plus its payload.
+///
+/// `align(8)`: the arena bumps by `size_of`, so every box must be a
+/// multiple of 8 bytes. On 64-bit targets this changes nothing; on
+/// 32-bit targets (ESP32-C6, RISC-V) it pads the box to 8.
+#[repr(C, align(8))]
 pub(crate) struct NodeBox {
     pub raw: RawNode,
     pub x: Extra,
 }
 
 /// Attribute box: `RawAttr` plus slot and optional wanted `PrefixId`.
-#[repr(C)]
+///
+/// `align(8)`: the arena bumps by `size_of`, so every box must be a
+/// multiple of 8 bytes. On 64-bit targets this changes nothing; on
+/// 32-bit targets (ESP32-C6, RISC-V) it pads the box to 8.
+#[repr(C, align(8))]
 pub(crate) struct AttrBox {
     pub raw: RawAttr,
     pub slot: u32,
@@ -619,11 +632,15 @@ pub(crate) unsafe fn drop_node_payload(p: *mut RawCommon) {
 const _: () = {
     assert!(core::mem::size_of::<Payload>() == 24);
     assert!(core::mem::size_of::<Extra>() == 32);
+    // `slot` and `want_prefix` follow the raw struct with no gap; the
+    // only padding is the tail that rounds the box up to `align(8)`.
     assert!(
-        core::mem::size_of::<ElemBox>() == core::mem::size_of::<RawNode>() + 8
+        core::mem::size_of::<ElemBox>()
+            == (core::mem::size_of::<RawNode>() + 8).next_multiple_of(8)
     );
     assert!(
-        core::mem::size_of::<AttrBox>() == core::mem::size_of::<RawAttr>() + 8
+        core::mem::size_of::<AttrBox>()
+            == (core::mem::size_of::<RawAttr>() + 8).next_multiple_of(8)
     );
 };
 

@@ -4,7 +4,8 @@
 
 exi is an implementation of the W3C [Efficient XML Interchange (EXI) 1.0](https://www.w3.org/TR/exi/)
 format in Rust, with a C ABI. EXI is a compact binary form of XML: any XML document can
-be sent as EXI and turned back into the same XML.
+be sent as EXI and turned back into XML with the same elements, attributes and text.
+[What a round trip keeps](#what-a-round-trip-keeps) depends on the options chosen.
 
 ## What it does
 
@@ -26,6 +27,28 @@ SVG and XMPP streams are its main uses.
 Interoperability with [EXIficient](https://github.com/EXIficient/exificient) is tested
 against reference files EXIficient wrote. Where EXIficient differs from EXI 1.0, exi
 follows EXIficient and documents the difference in the code.
+
+## What a round trip keeps
+
+Elements, attributes and text survive. EXI's fidelity options decide the rest;
+`exi encode -p` names them.
+
+| Part of the document | Without the option | Option |
+|---|---|---|
+| Comments | dropped | `Preserve.comments` (`-p comments`) |
+| Processing instructions | dropped | `Preserve.pis` (`-p pis`) |
+| DOCTYPE | dropped | `Preserve.dtd` (`-p dtd`) |
+| Namespace prefixes | names keep their namespace; the decoder picks prefixes | `Preserve.prefixes` (`-p prefixes`) |
+| Typed values, with a schema | the value in its standard form: `007` reads back as `7`, `3.50` as `3.5`, `1` as `true` | `Preserve.lexicalValues` (`-p lexical`) |
+
+Never kept: the XML declaration, CDATA sections, character and entity references (their
+text is kept), and whitespace inside tags.
+
+With a schema, attributes come back sorted by name. A strict stream also drops
+whitespace-only text between elements, and refuses content the schema does not declare
+(`--non-strict` encodes it).
+
+Some EXI options are not supported yet; [CHANGELOG.md](CHANGELOG.md) lists them.
 
 ## The `exi` tool
 

@@ -456,24 +456,15 @@ impl SchemaInference {
         let strings = GlobalStrings::new(GlobalConfig::new())?;
         let set = GrammarSet::schemaless();
         let g = set.attach(&strings)?;
-        let mut r: XmlReader = XmlReader::new(
+        let mut r: XmlReader = XmlReader::from_slice(
             XmlConfig::new().report_comments(false).report_pis(false),
             &g,
+            xml,
         );
-        let mut rest = xml;
-        loop {
-            rest = &rest[r.feed(rest)..];
-            if rest.is_empty() {
-                r.end_input();
-            }
-            loop {
-                match r.next()? {
-                    Step::Event(e, _) => self.event(&e)?,
-                    Step::NeedInput => break,
-                    Step::End => return Ok(()),
-                }
-            }
+        while let Step::Event(e, _) = r.next()? {
+            self.event(&e)?;
         }
+        Ok(())
     }
 
     fn elem(&mut self, uri: &str, local: &str) -> usize {

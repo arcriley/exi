@@ -331,73 +331,59 @@ fn parse(bytes: &[u8], limits: &Limits) -> Result<Node> {
     let strings = GlobalStrings::new(GlobalConfig::new())?;
     let set = GrammarSet::schemaless();
     let g = set.attach(&strings)?;
-    let mut r: XmlReader = XmlReader::new(
+    let mut r: XmlReader = XmlReader::from_slice(
         XmlConfig::new()
             .limits(*limits)
             .report_comments(false)
             .report_pis(false),
         &g,
+        bytes,
     );
     let mut stack: Vec<Node> = Vec::new();
     let mut root = None;
-    let mut rest = bytes;
-    loop {
-        rest = &rest[r.feed(rest)..];
-        if rest.is_empty() {
-            r.end_input();
-        }
-        loop {
-            match r.next()? {
-                Step::Event(ev, _) => match ev {
-                    Event::StartElement(n) => {
-                        let ns = stack
-                            .last()
-                            .map(|p| Rc::clone(&p.ns))
-                            .unwrap_or_default();
-                        stack.push(Node {
-                            uri: n.uri().into(),
-                            local: n.local_name().into(),
-                            ns,
-                            ..Node::default()
-                        });
-                    }
-                    Event::Namespace(d) => {
-                        if let Some(top) = stack.last_mut() {
-                            Rc::make_mut(&mut top.ns)
-                                .push((d.prefix.into(), d.uri.into()));
-                        }
-                    }
-                    Event::Attribute(n, v) => {
-                        if let Some(top) = stack.last_mut() {
-                            // Schema attributes are in no namespace;
-                            // others are kept by local name.
-                            if n.uri().is_empty() {
-                                top.attrs.push((
-                                    n.local_name().into(),
-                                    v.as_str().unwrap_or("").into(),
-                                ));
-                            }
-                        }
-                    }
-                    Event::EndElement(_) => {
-                        let done = stack.pop().ok_or_else(|| {
-                            schema_err("unbalanced document")
-                        })?;
-                        match stack.last_mut() {
-                            Some(p) => p.children.push(done),
-                            None => root = Some(done),
-                        }
-                    }
-                    _ => {}
-                },
-                Step::NeedInput => break,
-                Step::End => {
-                    return root
-                        .ok_or_else(|| schema_err("no document element"));
+    while let Step::Event(ev, _) = r.next()? {
+        match ev {
+            Event::StartElement(n) => {
+                let ns =
+                    stack.last().map(|p| Rc::clone(&p.ns)).unwrap_or_default();
+                stack.push(Node {
+                    uri: n.uri().into(),
+                    local: n.local_name().into(),
+                    ns,
+                    ..Node::default()
+                });
+            }
+            Event::Namespace(d) => {
+                if let Some(top) = stack.last_mut() {
+                    Rc::make_mut(&mut top.ns)
+                        .push((d.prefix.into(), d.uri.into()));
                 }
             }
+            Event::Attribute(n, v) => {
+                if let Some(top) = stack.last_mut() {
+                    // Schema attributes are in no namespace;
+                    // others are kept by local name.
+                    if n.uri().is_empty() {
+                        top.attrs.push((
+                            n.local_name().into(),
+                            v.as_str().unwrap_or("").into(),
+                        ));
+                    }
+                }
+            }
+            Event::EndElement(_) => {
+                let done = stack
+                    .pop()
+                    .ok_or_else(|| schema_err("unbalanced document"))?;
+                match stack.last_mut() {
+                    Some(p) => p.children.push(done),
+                    None => root = Some(done),
+                }
+            }
+            _ => {}
         }
     }
+    root.ok_or_else(|| schema_err("no document element"))
 }
 
 /// `a/./b/../c` to `a/c`.

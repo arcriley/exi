@@ -991,27 +991,17 @@ impl<'g> Document<'g> {
         mut visit: impl FnMut(&Event<'_>, Option<&EventMeta>) -> Result<()>,
     ) -> Result<()> {
         use crate::xml::{XmlConfig, XmlReader};
-        let mut x: XmlReader = XmlReader::new(
+        let mut x: XmlReader = XmlReader::from_slice(
             XmlConfig::new()
                 .limits(opts.limits)
                 .report_comments(opts.comments)
                 .report_pis(opts.pis)
                 .report_doctype(true),
             g,
+            xml,
         );
-        let mut rest = xml;
-        loop {
-            rest = &rest[x.feed(rest)..];
-            if rest.is_empty() {
-                x.end_input();
-            }
-            let status = x.visit(|ev, meta| {
-                visit(ev, opts.lines.then_some(meta))
-            })?;
-            if status == crate::Status::End {
-                return Ok(());
-            }
-        }
+        x.visit(|ev, meta| visit(ev, opts.lines.then_some(meta)))?;
+        Ok(())
     }
 
     /// The direct parser alone: `None` where [`parse_xml`](Self::parse_xml)

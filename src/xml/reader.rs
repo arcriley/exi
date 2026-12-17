@@ -535,6 +535,9 @@ pub struct XmlReader<'g, const N: usize = 4096> {
     name_cache: NameCache,
     poisoned: bool,
     events: u64,
+    /// The rest of a [`from_slice`](Self::from_slice) document that
+    /// has not gone into the ring yet.
+    rest: &'g [u8],
 }
 
 impl<'g, const N: usize> XmlReader<'g, N> {
@@ -600,11 +603,58 @@ impl<'g, const N: usize> XmlReader<'g, N> {
             name_cache: NameCache::new(),
             poisoned: false,
             events: 0,
+            rest: &[],
         }
     }
-    /// Visits element boundaries at `depth` in a whole XML document.
-    /// Borrows validated UTF-8 input when it fits the token limit and needs
-    /// no line-ending normalization.
+
+    /// A reader of a whole document in memory. It never needs input.
+    /// UTF-8 is parsed where it lies when it is valid, has no CR to
+    /// normalize, and fits the token limit; other input goes through
+    /// the ring as if fed.
+    ///
+    /// ```
+    /// use exi::{Event, Step, xml::{XmlConfig, XmlReader}};
+    /// # use exi::{grammar::GrammarSet, strings::{GlobalConfig, GlobalStrings}};
+    /// # let strings = GlobalStrings::new(GlobalConfig::new())?;
+    /// # let set = GrammarSet::schemaless();
+    /// # let grammars = set.attach(&strings)?;
+    /// let count = |xml: &[u8]| -> exi::Result<usize> {
+    ///     let mut r = XmlReader::<64>::from_slice(XmlConfig::new(), &grammars, xml);
+    ///     let mut n = 0;
+    ///     while let Step::Event(e, _) = r.next()? {
+    ///         n += usize::from(matches!(e, Event::Characters(_)));
+    ///     }
+    ///     Ok(n)
+    /// };
+    /// assert_eq!(count(b"<a>text</a>")?, 1);                  // borrowed
+    /// let long = format!("<a>{}</a>\r\n", "x".repeat(200));
+    /// assert_eq!(count(long.as_bytes())?, 1);                 // a CR, through a 64-byte ring
+    /// # Ok::<(), exi::Error>(())
+    /// ```
+    pub fn from_slice(
+        cfg: XmlConfig,
+        grammars: &'g Grammars<'g>,
+        xml: &'g [u8],
+    ) -> Self {
+        let mut r = Self::new(cfg, grammars);
+        let bytes = xml.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(xml);
+        let text = (bytes.len() <= r.token_cap() && !bytes.contains(&b'\r'))
+            .then(|| scan::xml_utf8(bytes))
+            .flatten();
+        match text {
+            Some(text) => {
+                r.text = Cow::Borrowed(text);
+                r.enc = Enc::Utf8;
+                r.bytes = xml.len() as u64;
+                r.ended = true;
+            }
+            None => r.rest = xml,
+        }
+        r
+    }
+
+    /// Visits element boundaries at `depth` in a whole XML document,
+    /// read as [`from_slice`](Self::from_slice) reads it.
     ///
     /// ```
     /// # use exi::{grammar::GrammarSet, strings::{GlobalConfig, GlobalStrings}};
@@ -625,30 +675,10 @@ impl<'g, const N: usize> XmlReader<'g, N> {
         grammars: &'g Grammars<'g>,
         xml: &'g [u8],
         depth: u32,
-        mut visit: impl FnMut(Name<'_>, Option<StartTag<'_>>) -> Result<()>,
+        visit: impl FnMut(Name<'_>, Option<StartTag<'_>>) -> Result<()>,
     ) -> Result<()> {
-        let mut r = Self::new(cfg, grammars);
-        let bytes = xml.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(xml);
-        if bytes.len() <= r.token_cap() && !bytes.contains(&b'\r') {
-            if let Some(text) = scan::xml_utf8(bytes) {
-                r.text = Cow::Borrowed(text);
-                r.enc = Enc::Utf8;
-                r.bytes = xml.len() as u64;
-                r.end_input();
-                r.visit_elements(depth, visit)?;
-                return Ok(());
-            }
-        }
-        let mut rest = xml;
-        loop {
-            rest = &rest[r.feed(rest)..];
-            if rest.is_empty() {
-                r.end_input();
-            }
-            if r.visit_elements(depth, &mut visit)? == crate::Status::End {
-                return Ok(());
-            }
-        }
+        let mut r = Self::from_slice(cfg, grammars, xml);
+        r.visit_elements(depth, visit).map(|_| ())
     }
 
     /// Reports complete element boundaries at `depth` (the root is 1).
@@ -2967,21 +2997,30 @@ impl<'g, const N: usize> XmlReader<'g, N> {
             self.emit(XEv::SD, 0, self.pos_now());
             return Ok(None);
         }
-        if !self.ring.is_empty() || self.pending_cr {
-            self.compact_text();
-            self.decode_input();
-        }
-        match self.produce() {
-            Ok(true) => Ok(None),
-            Ok(false) => Ok(Some(crate::Status::NeedInput)),
-            Err(e) => {
-                self.poisoned = true;
-                Err(if e.position() == Position::default() {
-                    e.at(self.pos_now())
-                } else {
-                    e
-                })
+        loop {
+            if !self.ring.is_empty() || self.pending_cr {
+                self.compact_text();
+                self.decode_input();
             }
+            return match self.produce() {
+                Ok(true) => Ok(None),
+                Ok(false) if !self.rest.is_empty() => {
+                    // A `from_slice` document feeds itself.
+                    let n = self.ring.feed(self.rest);
+                    self.rest = &self.rest[n..];
+                    self.ended = self.rest.is_empty();
+                    continue;
+                }
+                Ok(false) => Ok(Some(crate::Status::NeedInput)),
+                Err(e) => {
+                    self.poisoned = true;
+                    Err(if e.position() == Position::default() {
+                        e.at(self.pos_now())
+                    } else {
+                        e
+                    })
+                }
+            };
         }
     }
 

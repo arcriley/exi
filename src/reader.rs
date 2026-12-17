@@ -536,9 +536,33 @@ enum Phase {
 struct Session<'g> {
     st: State<'g>,
     tables: SessionTables<'g>,
+    /// Namespace declarations in scope: depth, prefix, URI. A lexical
+    /// xsi:type resolves its prefix with them.
+    ns: Vec<(u32, String, String)>,
 }
 
 impl Session<'_> {
+    /// The URI and local name of a lexical xsi:type: an unbound prefix
+    /// leaves the URI empty and the whole text as the local name (EXI
+    /// §8.5.4.4.1).
+    fn resolve<'s>(&'s self, text: &'s str) -> (&'s str, &'s str) {
+        let text = text.trim();
+        let (prefix, local) = text.split_once(':').unwrap_or(("", text));
+        let uri = match prefix {
+            "xml" => "http://www.w3.org/XML/1998/namespace",
+            _ => self
+                .ns
+                .iter()
+                .rev()
+                .find(|b| b.1 == prefix)
+                .map_or("", |b| b.2.as_str()),
+        };
+        if uri.is_empty() && !prefix.is_empty() {
+            return ("", text);
+        }
+        (uri, local)
+    }
+
     /// Commit a complete production. The popped frame supplies the end
     /// name.
     fn apply(&mut self, dec: &mut Decoded) -> Result<()> {
@@ -599,6 +623,24 @@ impl Session<'_> {
                         )?;
                         self.st.on_xsi_type(term, code, ty)?;
                     }
+                    Some(Slot::TypeText) => {
+                        let DVal::Str(r) = &dec.value else {
+                            return Err(err(
+                                ErrorKind::Internal,
+                                "type text expected",
+                            ));
+                        };
+                        let text =
+                            engine::value_str(&self.tables, r, &dec.text);
+                        let (uri, local) = self.resolve(text);
+                        let ty = self.st.xsi_type(
+                            Slot::TypeText,
+                            uri,
+                            local,
+                            ErrorKind::Grammar,
+                        )?;
+                        self.st.on_xsi_type(term, code, ty)?;
+                    }
                     _ => self.st.on_at(term, code, id)?,
                 }
             }
@@ -606,8 +648,23 @@ impl Session<'_> {
             Terminal::EE => {
                 let f = self.st.on_ee(code)?;
                 dec.name = Some((f.name, f.prefix));
+                let depth = self.st.depth();
+                while self.ns.last().is_some_and(|b| b.0 > depth) {
+                    self.ns.pop();
+                }
             }
-            Terminal::ED => self.st.on_ed(),
+            Terminal::NS => {
+                let (u, p, _) =
+                    dec.ns.ok_or_else(|| err(ErrorKind::Internal, "NS"))?;
+                let uri = self.tables.uri_str(u).unwrap_or("").into();
+                let prefix = self.tables.prefix_str(u, p).unwrap_or("").into();
+                self.ns.push((self.st.depth(), prefix, uri));
+                self.st.on_misc(term, code)?;
+            }
+            Terminal::ED => {
+                self.ns.clear();
+                self.st.on_ed();
+            }
             Terminal::SC => {
                 self.tables.begin_self_contained();
                 self.st.begin_sc();
@@ -1611,7 +1668,7 @@ impl<'g, const N: usize> Reader<'g, N> {
             self.cfg.grammars,
             self.cfg.limits,
         );
-        self.sess = Some(Session { st, tables });
+        self.sess = Some(Session { st, tables, ns: Vec::new() });
         self.depth_out = 0;
         self.sc_collect = false;
         self.phase = Phase::Body;

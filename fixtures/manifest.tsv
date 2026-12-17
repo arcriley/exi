@@ -279,4 +279,8 @@ nil-strict-lexical	bit,strict,lexical	nil.xml	nil.xsd
 string-list	byte,strict	string-list.xml	string-list.xsd
 string-list-loose	byte	string-list.xml	string-list.xsd
 string-list-bitp	bit,strict	string-list.xml	string-list.xsd
+# Lexical xsi:type, not strict: a string whose prefix the stream's declarations resolve; the grammar still switches
+loose-xsi-lexical	byte,prefixes,lexical	loose-xsi-lexical.xml	complex.xsd
+loose-xsi-lexical-pre	pre,prefixes,lexical	loose-xsi-lexical.xml	complex.xsd
+loose-xsi-lexical-bitp	bit,prefixes,lexical	loose-xsi-lexical.xml	complex.xsd
 # Strict lexical xsi:type differs from EXIficient (see LLM.md).

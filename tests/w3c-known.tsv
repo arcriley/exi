@@ -8,22 +8,6 @@ data/interop/datatypes/compact-identifiers/wsdl.xsd.exi%x%i%%%%%data@interop@dat
 data/interop/datatypes/compact-identifiers/wsdl.xsd.exi%x%ia%%%%%data@interop@datatypes@compact-identifiers@XMLSchema.xsd	schema-cid-03	gap: compiling XMLSchema.xsd itself
 data/interop/datatypes/compact-identifiers/wsdl.xsd.exi%x%ic%%%%%data@interop@datatypes@compact-identifiers@XMLSchema.xsd	schema-cid-03	gap: compiling XMLSchema.xsd itself
 data/interop/datatypes/compact-identifiers/wsdl.xsd.exi%x%ip%%%%%data@interop@datatypes@compact-identifiers@XMLSchema.xsd	schema-cid-03	gap: compiling XMLSchema.xsd itself
-data/interop/datatypes/qname/qname-valid-00.exi%lx%i%%%%%	preserve.datatype.qname-00	investigate: decode EXIficient: Truncated: input ends inside an n-bit value
-data/interop/datatypes/qname/qname-valid-00.exi%lx%ia%%%%%	preserve.datatype.qname-00	investigate: decode EXIficient: Grammar: n-bit value out of range for its width
-data/interop/datatypes/qname/qname-valid-00.exi%lx%ic%%%%%	preserve.datatype.qname-00	investigate: decode EXIficient: Grammar: n-bit value out of range for its width
-data/interop/datatypes/qname/qname-valid-00.exi%lx%ip%%%%%	preserve.datatype.qname-00	investigate: decode EXIficient: Grammar: n-bit value out of range for its width
-data/interop/datatypes/qname/qname-valid-01.exi%lx%i%%%%%	preserve.datatype.qname-01	investigate: decode EXIficient: Value: code point is not a Unicode scalar value
-data/interop/datatypes/qname/qname-valid-01.exi%lx%ia%%%%%	preserve.datatype.qname-01	investigate: decode EXIficient: Grammar: n-bit value out of range for its width
-data/interop/datatypes/qname/qname-valid-01.exi%lx%ic%%%%%	preserve.datatype.qname-01	investigate: decode EXIficient: Grammar: n-bit value out of range for its width
-data/interop/datatypes/qname/qname-valid-01.exi%lx%ip%%%%%	preserve.datatype.qname-01	investigate: decode EXIficient: Grammar: n-bit value out of range for its width
-data/interop/datatypes/rcs/restrictedCharacterSets-test2-00.exi%%i%%%%%data@interop@datatypes@rcs@restrictedCharacterSets.xsd	restrictedCharacterSets-test2-00	investigate: decode EXIficient: Grammar: restricted character index out of range
-data/interop/datatypes/rcs/restrictedCharacterSets-test2-00.exi%%ia%%%%%data@interop@datatypes@rcs@restrictedCharacterSets.xsd	restrictedCharacterSets-test2-00	investigate: decode EXIficient: Grammar: n-bit value out of range for its width
-data/interop/datatypes/rcs/restrictedCharacterSets-test2-00.exi%%ic%%%%%data@interop@datatypes@rcs@restrictedCharacterSets.xsd	restrictedCharacterSets-test2-00	investigate: decode EXIficient: Grammar: n-bit value out of range for its width
-data/interop/datatypes/rcs/restrictedCharacterSets-test2-00.exi%%ip%%%%%data@interop@datatypes@rcs@restrictedCharacterSets.xsd	restrictedCharacterSets-test2-00	investigate: decode EXIficient: Grammar: n-bit value out of range for its width
-data/interop/datatypes/rcs/restrictedCharacterSets-test2-00.exi%%vi%%%%%data@interop@datatypes@rcs@restrictedCharacterSets.xsd	restrictedCharacterSets-test2-00	investigate: decode EXIficient: Grammar: restricted character index out of range
-data/interop/datatypes/rcs/restrictedCharacterSets-test2-00.exi%%via%%%%%data@interop@datatypes@rcs@restrictedCharacterSets.xsd	restrictedCharacterSets-test2-00	investigate: decode EXIficient: Grammar: n-bit value out of range for its width
-data/interop/datatypes/rcs/restrictedCharacterSets-test2-00.exi%%vic%%%%%data@interop@datatypes@rcs@restrictedCharacterSets.xsd	restrictedCharacterSets-test2-00	investigate: decode EXIficient: Grammar: n-bit value out of range for its width
-data/interop/datatypes/rcs/restrictedCharacterSets-test2-00.exi%%vip%%%%%data@interop@datatypes@rcs@restrictedCharacterSets.xsd	restrictedCharacterSets-test2-00	investigate: decode EXIficient: Grammar: n-bit value out of range for its width
 data/interop/header/user-defined-metadata.noxsd.exi%%vo%%%%%	header.userDefinedMetadata-01	difference: the header names a preview version
 data/interop/schemaInformedGrammar/declaredProductions/complexType-17.exi%%i%%%%%data@interop@schemaInformedGrammar@acceptance.xsd	schemaInformed.declared.complexType-17	investigate: decode EXIficient: Truncated: input ends inside an n-bit value
 data/interop/schemaInformedGrammar/declaredProductions/complexType-17.exi%%ia%%%%%data@interop@schemaInformedGrammar@acceptance.xsd	schemaInformed.declared.complexType-17	investigate: decode EXIficient: Grammar: global value number beyond the partition

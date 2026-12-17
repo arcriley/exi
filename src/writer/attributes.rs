@@ -117,6 +117,22 @@ impl<S: Sink> Writer<'_, S> {
             Prepared::QName(uri, local, _) => self.st.xsi_type(
                 slot, uri, local, ErrorKind::Unencodable,
             )?,
+            Prepared::Str(text, _) if slot == Slot::TypeText => {
+                // Only declarations the stream carries: the reader
+                // resolves the prefix with those.
+                let n = self
+                    .st
+                    .prefixes()
+                    .then(|| self.resolve_qname(text))
+                    .flatten()
+                    .unwrap_or_else(|| OwnedName::new("", text.trim()));
+                self.st.xsi_type(
+                    slot,
+                    &n.uri,
+                    &n.local,
+                    ErrorKind::Unencodable,
+                )?
+            }
             _ => None,
         };
         Ok((slot, prepared, ty))
@@ -243,7 +259,7 @@ impl<S: Sink> Writer<'_, S> {
                 )?;
                 self.st.on_xsi_nil(b)
             }
-            Slot::TypeName | Slot::QName => {
+            Slot::TypeName | Slot::QName | Slot::TypeText => {
                 engine::emit_value(
                     &mut self.enc,
                     &mut self.tables,

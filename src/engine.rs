@@ -242,9 +242,13 @@ pub(crate) enum Slot {
     /// restricted character set of the type's representation (EXI Table
     /// 7-2).
     Lexical(SimpleTypeId),
-    /// `xsi:nil` under strict and `Preserve.lexicalValues`: a string
-    /// with the Boolean character set, which still decides the grammar.
+    /// `xsi:nil` under `Preserve.lexicalValues`: a string with the
+    /// Boolean character set, which still decides the grammar.
     NilText,
+    /// `xsi:type` under `Preserve.lexicalValues`, not strict: a string
+    /// that still decides the grammar. Its prefix is resolved with the
+    /// namespace declarations in the stream (EXI §8.5.4.4.1).
+    TypeText,
 }
 
 /// Code and part widths from the same grammar lookup. A pending SE
@@ -835,10 +839,10 @@ impl<'g> State<'g> {
             self.stack.last().map(|f| f.kind),
             Some(FrameKind::Builtin { .. })
         ) {
-            return if id == XSI_TYPE && !self.lexical() {
-                Slot::QName
-            } else {
-                Slot::Str
+            return match (id == XSI_TYPE, self.lexical()) {
+                (true, false) => Slot::QName,
+                (true, true) => Slot::TypeText,
+                _ => Slot::Str,
             };
         }
         if self.opts.strict() {
@@ -850,7 +854,9 @@ impl<'g> State<'g> {
             // says; the rest untyped.
             return match (t, code.len()) {
                 (Terminal::AT(XSI_TYPE), 2) if !self.lexical() => Slot::QName,
+                (Terminal::AT(XSI_TYPE), 2) => Slot::TypeText,
                 (Terminal::AT(XSI_NIL), 2) if !self.lexical() => Slot::Nil,
+                (Terminal::AT(XSI_NIL), 2) => Slot::NilText,
                 _ => Slot::Str,
             };
         }
@@ -1138,7 +1144,7 @@ impl<'g> State<'g> {
         local: &str,
         kind: ErrorKind,
     ) -> Result<Option<TypeId>> {
-        if slot == Slot::QName {
+        if matches!(slot, Slot::QName | Slot::TypeText) {
             return Ok(self.schema.and_then(|s| s.type_named(uri, local)));
         }
         let schema = self.schema.ok_or_else(|| internal("no schema"))?;

@@ -13,7 +13,8 @@
 //! walks the pattern and collects every character any part of it can
 //! match. It answers `None` when the set is not small: when the pattern
 //! uses `.`, a negated class, a multi-character escape other than `\s`,
-//! a Unicode category, or when the set reaches 256 characters.
+//! a Unicode category, when the set reaches 256 characters, or when it
+//! has a character outside the Basic Multilingual Plane.
 //! Quantifiers and grouping do not change the set, so they are only
 //! skipped.
 //!
@@ -29,6 +30,7 @@
 //! assert_eq!(char_set(r"\d+"), None);               // Unicode digits: more than 255
 //! assert_eq!(char_set(r"\p{Lu}"), None);
 //! assert_eq!(char_set("[\u{100}-\u{1FF}]"), None);  // 256 characters
+//! assert_eq!(char_set("[AB]|x\u{1F600}"), None);     // not only BMP
 //! assert_eq!(char_set("[a-"), None);                // not a valid pattern: no set
 //! # }
 //! ```
@@ -51,6 +53,10 @@ pub fn char_set(pattern: &str) -> Option<Vec<char>> {
     let mut p = P { s: &chars, i: 0, set: BTreeSet::new() };
     p.regexp()?;
     if p.i != chars.len() || p.set.is_empty() || p.set.len() > MAX {
+        return None;
+    }
+    // EXI §7.1.10.1: a restricted set has only BMP characters.
+    if p.set.last().is_some_and(|&c| c > '\u{FFFF}') {
         return None;
     }
     Some(p.set.into_iter().collect())

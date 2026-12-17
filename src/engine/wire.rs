@@ -385,7 +385,7 @@ pub(crate) fn decode_value<D: Decoder, T: ReadTables + ?Sized>(
     let limits = st.limits;
     let ch = Channel::Value(name);
     match slot {
-        Slot::Str => {
+        Slot::Str | Slot::TypeText => {
             Ok(DVal::Str(names::read_value(d, t, name, &limits, text)?))
         }
         Slot::QName | Slot::TypeName => {
@@ -670,7 +670,9 @@ pub(crate) fn prepare<'a>(
     v: &Value<'a>,
 ) -> Result<Prepared<'a>> {
     match slot {
-        Slot::Str => Ok(Prepared::Str(lexical_text(v)?, None)),
+        Slot::Str | Slot::TypeText => {
+            Ok(Prepared::Str(lexical_text(v)?, None))
+        }
         Slot::QName | Slot::TypeName => match v {
             Value::QName(n) => Ok(Prepared::QName(
                 n.uri().into(),

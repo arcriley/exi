@@ -137,7 +137,7 @@ unsafe extern "C" fn attrs_ns_new(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 2 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -182,7 +182,7 @@ unsafe extern "C" fn attrs_ns_new(
             qnames: Some(qnames_copied),
         }));
         ExiPyResult::ok(ExiPyVal::obj(ptr.cast::<c_void>(), &TYPE_DEF))
-    }
+    })
 }
 
 fn find_ns_by_qname(qnames: &HostRef, target: &str) -> Option<HostRef> {
@@ -195,7 +195,7 @@ fn find_ns_by_qname(qnames: &HostRef, target: &str) -> Option<HostRef> {
         k: *const ExiPyVal,
         v: *const ExiPyVal,
     ) -> bool {
-        unsafe {
+        crate::python::ffi::guard(|| unsafe {
             let c = &mut *ctx.cast::<Ctx<'_>>();
             let vv = &*v;
             if let Some(vs) = vv.as_utf8() {
@@ -205,7 +205,7 @@ fn find_ns_by_qname(qnames: &HostRef, target: &str) -> Option<HostRef> {
                 }
             }
             true
-        }
+        })
     }
     let mut ctx = Ctx { target, found: None };
     let _ = dict_foreach(qnames.as_ptr(), iter_cb, (&raw mut ctx).cast());
@@ -217,7 +217,7 @@ unsafe extern "C" fn attrs_ns_get_name_by_qname(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -238,7 +238,7 @@ unsafe extern "C" fn attrs_ns_get_name_by_qname(
             Some(k) => ExiPyResult::ok(k.to_owned_val()),
             None => ExiPyResult::err(ExiPyErr::KeyError, b"qname not found\0"),
         }
-    }
+    })
 }
 
 unsafe extern "C" fn attrs_ns_get_value_by_qname(
@@ -246,7 +246,7 @@ unsafe extern "C" fn attrs_ns_get_value_by_qname(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -268,7 +268,7 @@ unsafe extern "C" fn attrs_ns_get_value_by_qname(
         };
         let kv = k.as_val();
         call_method(st.attrs.as_ptr(), b"__getitem__\0", &[kv])
-    }
+    })
 }
 
 unsafe extern "C" fn attrs_ns_get_qname_by_name(
@@ -276,7 +276,7 @@ unsafe extern "C" fn attrs_ns_get_qname_by_name(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -288,7 +288,7 @@ unsafe extern "C" fn attrs_ns_get_qname_by_name(
             return ExiPyResult::err(ExiPyErr::KeyError, b"name not found\0");
         };
         call_method(qnames.as_ptr(), b"__getitem__\0", &[*argv])
-    }
+    })
 }
 
 unsafe extern "C" fn attrs_ns_get_qnames(
@@ -296,7 +296,7 @@ unsafe extern "C" fn attrs_ns_get_qnames(
     argc: usize,
     _argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 0 {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -311,7 +311,7 @@ unsafe extern "C" fn attrs_ns_get_qnames(
             );
         };
         call_method(qnames.as_ptr(), b"values\0", &[])
-    }
+    })
 }
 
 unsafe extern "C" fn attrs_ns_copy(
@@ -319,7 +319,7 @@ unsafe extern "C" fn attrs_ns_copy(
     argc: usize,
     _argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 0 {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -352,7 +352,7 @@ unsafe extern "C" fn attrs_ns_copy(
             qnames: qnames_copied,
         }));
         ExiPyResult::ok(ExiPyVal::obj(ptr.cast::<c_void>(), &TYPE_DEF))
-    }
+    })
 }
 
 static METHODS: &[ExiPyMethodDef] = &[

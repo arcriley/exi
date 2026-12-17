@@ -69,11 +69,11 @@ unsafe extern "C" fn impl_new(
 }
 
 unsafe extern "C" fn impl_free(handle: *mut c_void) {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if !handle.is_null() {
             drop(Box::from_raw(handle.cast::<DOMImplState>()));
         }
-    }
+    })
 }
 
 unsafe extern "C" fn impl_has_feature(
@@ -81,7 +81,7 @@ unsafe extern "C" fn impl_has_feature(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 2 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -93,7 +93,7 @@ unsafe extern "C" fn impl_has_feature(
         let ok = feat.eq_ignore_ascii_case("xml")
             || feat.eq_ignore_ascii_case("core");
         ExiPyResult::ok(ExiPyVal::bool(ok))
-    }
+    })
 }
 
 unsafe extern "C" fn impl_create_doc(
@@ -101,7 +101,7 @@ unsafe extern "C" fn impl_create_doc(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 3 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -186,7 +186,7 @@ unsafe extern "C" fn impl_create_doc(
             inner.doc().document_node()
         };
         ExiPyResult::ok(wrap_node(doc, doc_id))
-    }
+    })
 }
 
 unsafe extern "C" fn impl_create_dt(
@@ -194,7 +194,7 @@ unsafe extern "C" fn impl_create_dt(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 3 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -231,7 +231,7 @@ unsafe extern "C" fn impl_create_dt(
             text: "",
         });
         ExiPyResult::ok(wrap_node(doc, dt_id))
-    }
+    })
 }
 
 static METHODS: &[ExiPyMethodDef] = &[

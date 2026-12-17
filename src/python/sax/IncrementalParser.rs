@@ -64,7 +64,7 @@ unsafe extern "C" fn inc_new(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc > 1 {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -82,7 +82,7 @@ unsafe extern "C" fn inc_new(
         }
         let ptr = Box::into_raw(Box::new(XMLReaderState::new()));
         ExiPyResult::ok(ExiPyVal::obj(ptr.cast::<c_void>(), &TYPE_DEF))
-    }
+    })
 }
 
 unsafe extern "C" fn inc_feed(
@@ -90,7 +90,7 @@ unsafe extern "C" fn inc_feed(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -105,7 +105,7 @@ unsafe extern "C" fn inc_feed(
         };
         let st = &mut *handle.cast::<XMLReaderState>();
         st.feed_bytes(bytes, false)
-    }
+    })
 }
 
 unsafe extern "C" fn inc_close(
@@ -113,7 +113,7 @@ unsafe extern "C" fn inc_close(
     argc: usize,
     _argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 0 {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -124,7 +124,7 @@ unsafe extern "C" fn inc_close(
         let r = st.feed_bytes(&[], true);
         st.reset_engine();
         r
-    }
+    })
 }
 
 unsafe extern "C" fn inc_reset(
@@ -132,7 +132,7 @@ unsafe extern "C" fn inc_reset(
     argc: usize,
     _argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 0 {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -142,7 +142,7 @@ unsafe extern "C" fn inc_reset(
         let st = &mut *handle.cast::<XMLReaderState>();
         st.reset_engine();
         ExiPyResult::ok_none()
-    }
+    })
 }
 
 static METHODS: &[ExiPyMethodDef] = &[

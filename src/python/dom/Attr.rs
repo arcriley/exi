@@ -38,26 +38,26 @@ unsafe extern "C" fn attr_new(
 }
 
 unsafe extern "C" fn attr_name_get(handle: *const c_void) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         let h = &*handle.cast::<DomNodeHandle>();
         let inner = h.doc.borrow();
         ExiPyResult::ok(str_to_val(&qname_of(inner.doc(), h.node)))
-    }
+    })
 }
 
 unsafe extern "C" fn attr_value_get(handle: *const c_void) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         let h = &*handle.cast::<DomNodeHandle>();
         let inner = h.doc.borrow();
         ExiPyResult::ok(str_to_val(&inner.doc().content(h.node)))
-    }
+    })
 }
 
 unsafe extern "C" fn attr_value_set(
     handle: *mut c_void,
     val: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         let Some(s) = (*val).as_utf8() else {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -70,7 +70,7 @@ unsafe extern "C" fn attr_value_set(
             return dom_err_from_exi(e);
         }
         ExiPyResult::ok_none()
-    }
+    })
 }
 
 unsafe extern "C" fn attr_specified_get(
@@ -82,7 +82,7 @@ unsafe extern "C" fn attr_specified_get(
 unsafe extern "C" fn attr_owner_elem_get(
     handle: *const c_void,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         let h = &*handle.cast::<DomNodeHandle>();
         let inner = h.doc.borrow();
         match inner.doc().parent(h.node) {
@@ -91,7 +91,7 @@ unsafe extern "C" fn attr_owner_elem_get(
             }
             _ => ExiPyResult::ok_none(),
         }
-    }
+    })
 }
 
 static METHODS: &[ExiPyMethodDef] = &[ExiPyMethodDef::SENTINEL];

@@ -81,25 +81,25 @@ unsafe extern "C" fn nl_new(
 }
 
 unsafe extern "C" fn nl_free(handle: *mut c_void) {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if !handle.is_null() {
             drop(Box::from_raw(handle.cast::<NodeListState>()));
         }
-    }
+    })
 }
 
 unsafe extern "C" fn nl_len(handle: *const c_void) -> isize {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         let st = &*handle.cast::<NodeListState>();
         st.nodes.len() as isize
-    }
+    })
 }
 
 unsafe extern "C" fn nl_getitem(
     handle: *const c_void,
     key: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         let k = &*key;
         if k.tag != ExiPyValTag::Int {
             return ExiPyResult::err(
@@ -120,7 +120,7 @@ unsafe extern "C" fn nl_getitem(
             );
         }
         ExiPyResult::ok(wrap_node(st.doc.clone(), st.nodes[idx as usize]))
-    }
+    })
 }
 
 unsafe extern "C" fn nl_item(
@@ -128,7 +128,7 @@ unsafe extern "C" fn nl_item(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -150,14 +150,14 @@ unsafe extern "C" fn nl_item(
             st.doc.clone(),
             st.nodes[k.int_val as usize],
         ))
-    }
+    })
 }
 
 unsafe extern "C" fn nl_length_get(handle: *const c_void) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         let st = &*handle.cast::<NodeListState>();
         ExiPyResult::ok(ExiPyVal::int(st.nodes.len() as isize))
-    }
+    })
 }
 
 static METHODS: &[ExiPyMethodDef] = &[

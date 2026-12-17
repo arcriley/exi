@@ -65,7 +65,7 @@ unsafe extern "C" fn sax_parse_exc_init(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc < 3 || argv.is_null() {
             return ExiPyResult::err(
             ExiPyErr::TypeError,
@@ -110,7 +110,7 @@ unsafe extern "C" fn sax_parse_exc_init(
             let _ = set_attr(handle, b"_linenum\0", &ExiPyVal::none());
         }
         ExiPyResult::ok_none()
-    }
+    })
 }
 
 unsafe extern "C" fn sax_parse_exc_get_col(

@@ -66,11 +66,11 @@ unsafe extern "C" fn eh_new(
 }
 
 unsafe extern "C" fn eh_free(handle: *mut c_void) {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if !handle.is_null() {
             drop(Box::from_raw(handle.cast::<ErrorHandlerState>()));
         }
-    }
+    })
 }
 
 unsafe extern "C" fn eh_raise(
@@ -78,7 +78,7 @@ unsafe extern "C" fn eh_raise(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -93,7 +93,7 @@ unsafe extern "C" fn eh_raise(
             );
         }
         raise_obj(arg.ptr)
-    }
+    })
 }
 
 unsafe extern "C" fn eh_warning(

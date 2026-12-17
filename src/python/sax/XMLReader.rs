@@ -889,11 +889,11 @@ unsafe extern "C" fn xmlreader_new(
 }
 
 pub(crate) unsafe extern "C" fn xmlreader_free(handle: *mut c_void) {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if !handle.is_null() {
             drop(Box::from_raw(handle.cast::<XMLReaderState>()));
         }
-    }
+    })
 }
 
 unsafe extern "C" fn xmlreader_parse(
@@ -901,7 +901,7 @@ unsafe extern "C" fn xmlreader_parse(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -910,7 +910,7 @@ unsafe extern "C" fn xmlreader_parse(
         }
         let st = &mut *handle.cast::<XMLReaderState>();
         st.parse_source(&*argv)
-    }
+    })
 }
 
 unsafe extern "C" fn xmlreader_get_ch(
@@ -918,7 +918,7 @@ unsafe extern "C" fn xmlreader_get_ch(
     argc: usize,
     _argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 0 {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -930,7 +930,7 @@ unsafe extern "C" fn xmlreader_get_ch(
             Some(h) => ExiPyResult::ok(h.to_owned_val()),
             None => ExiPyResult::ok_none(),
         }
-    }
+    })
 }
 
 unsafe extern "C" fn xmlreader_set_ch(
@@ -938,7 +938,7 @@ unsafe extern "C" fn xmlreader_set_ch(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -953,7 +953,7 @@ unsafe extern "C" fn xmlreader_set_ch(
             HostRef::from_val(arg)
         };
         ExiPyResult::ok_none()
-    }
+    })
 }
 
 unsafe extern "C" fn xmlreader_get_dtd(
@@ -961,7 +961,7 @@ unsafe extern "C" fn xmlreader_get_dtd(
     argc: usize,
     _argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 0 {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -973,7 +973,7 @@ unsafe extern "C" fn xmlreader_get_dtd(
             Some(h) => ExiPyResult::ok(h.to_owned_val()),
             None => ExiPyResult::ok_none(),
         }
-    }
+    })
 }
 
 unsafe extern "C" fn xmlreader_set_dtd(
@@ -981,7 +981,7 @@ unsafe extern "C" fn xmlreader_set_dtd(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -996,7 +996,7 @@ unsafe extern "C" fn xmlreader_set_dtd(
             HostRef::from_val(arg)
         };
         ExiPyResult::ok_none()
-    }
+    })
 }
 
 unsafe extern "C" fn xmlreader_get_er(
@@ -1004,7 +1004,7 @@ unsafe extern "C" fn xmlreader_get_er(
     argc: usize,
     _argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 0 {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -1016,7 +1016,7 @@ unsafe extern "C" fn xmlreader_get_er(
             Some(h) => ExiPyResult::ok(h.to_owned_val()),
             None => ExiPyResult::ok_none(),
         }
-    }
+    })
 }
 
 unsafe extern "C" fn xmlreader_set_er(
@@ -1024,7 +1024,7 @@ unsafe extern "C" fn xmlreader_set_er(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -1039,7 +1039,7 @@ unsafe extern "C" fn xmlreader_set_er(
             HostRef::from_val(arg)
         };
         ExiPyResult::ok_none()
-    }
+    })
 }
 
 unsafe extern "C" fn xmlreader_get_eh(
@@ -1047,7 +1047,7 @@ unsafe extern "C" fn xmlreader_get_eh(
     argc: usize,
     _argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 0 {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -1059,7 +1059,7 @@ unsafe extern "C" fn xmlreader_get_eh(
             Some(h) => ExiPyResult::ok(h.to_owned_val()),
             None => ExiPyResult::ok_none(),
         }
-    }
+    })
 }
 
 unsafe extern "C" fn xmlreader_set_eh(
@@ -1067,7 +1067,7 @@ unsafe extern "C" fn xmlreader_set_eh(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -1082,7 +1082,7 @@ unsafe extern "C" fn xmlreader_set_eh(
             HostRef::from_val(arg)
         };
         ExiPyResult::ok_none()
-    }
+    })
 }
 
 unsafe extern "C" fn xmlreader_set_locale(
@@ -1104,7 +1104,7 @@ unsafe extern "C" fn xmlreader_get_feature(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -1133,7 +1133,7 @@ unsafe extern "C" fn xmlreader_get_feature(
                 b"feature not recognized\0",
             ),
         }
-    }
+    })
 }
 
 unsafe extern "C" fn xmlreader_set_feature(
@@ -1141,7 +1141,7 @@ unsafe extern "C" fn xmlreader_set_feature(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 2 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -1200,7 +1200,7 @@ unsafe extern "C" fn xmlreader_set_feature(
                 b"feature not recognized\0",
             ),
         }
-    }
+    })
 }
 
 unsafe extern "C" fn xmlreader_get_property(
@@ -1208,7 +1208,7 @@ unsafe extern "C" fn xmlreader_get_property(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -1236,7 +1236,7 @@ unsafe extern "C" fn xmlreader_get_property(
                 b"property not recognized\0",
             ),
         }
-    }
+    })
 }
 
 unsafe extern "C" fn xmlreader_set_property(
@@ -1244,7 +1244,7 @@ unsafe extern "C" fn xmlreader_set_property(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 2 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -1288,7 +1288,7 @@ unsafe extern "C" fn xmlreader_set_property(
                 b"property not recognized\0",
             ),
         }
-    }
+    })
 }
 
 static METHODS: &[ExiPyMethodDef] = &[

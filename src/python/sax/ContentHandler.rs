@@ -135,11 +135,11 @@ unsafe extern "C" fn ch_new(
 }
 
 unsafe extern "C" fn ch_free(handle: *mut c_void) {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if !handle.is_null() {
             drop(Box::from_raw(handle.cast::<ContentHandlerState>()));
         }
-    }
+    })
 }
 
 unsafe extern "C" fn noop_0(

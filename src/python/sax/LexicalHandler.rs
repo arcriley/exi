@@ -82,11 +82,11 @@ unsafe extern "C" fn lh_new(
 }
 
 unsafe extern "C" fn lh_free(handle: *mut c_void) {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if !handle.is_null() {
             drop(Box::from_raw(handle.cast::<LexicalHandlerState>()));
         }
-    }
+    })
 }
 
 unsafe extern "C" fn lh_noop_0(

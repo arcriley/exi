@@ -68,7 +68,7 @@ unsafe extern "C" fn filter_new(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc > 1 {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -91,7 +91,7 @@ unsafe extern "C" fn filter_new(
             self_ptr: ptr::null_mut(),
         }));
         ExiPyResult::ok(ExiPyVal::obj(ptr.cast::<c_void>(), &TYPE_DEF))
-    }
+    })
 }
 
 unsafe extern "C" fn filter_init(
@@ -99,22 +99,22 @@ unsafe extern "C" fn filter_init(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc == 1 && !argv.is_null() && !handle.is_null() {
             let st = &mut *handle.cast::<FilterRepr>();
             st.self_ptr = (*argv).ptr;
         }
         ExiPyResult::ok_none()
-    }
+    })
 }
 
 unsafe extern "C" fn filter_free(handle: *mut c_void) {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if !handle.is_null() {
             drop(Box::from_raw(handle.cast::<FilterRepr>()));
         }
         let _ = xmlreader_free;
-    }
+    })
 }
 
 unsafe extern "C" fn filter_get_parent(
@@ -122,7 +122,7 @@ unsafe extern "C" fn filter_get_parent(
     argc: usize,
     _argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 0 {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -134,7 +134,7 @@ unsafe extern "C" fn filter_get_parent(
             Some(p) => ExiPyResult::ok(p.to_owned_val()),
             None => ExiPyResult::ok_none(),
         }
-    }
+    })
 }
 
 unsafe extern "C" fn filter_set_parent(
@@ -142,7 +142,7 @@ unsafe extern "C" fn filter_set_parent(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -157,7 +157,7 @@ unsafe extern "C" fn filter_set_parent(
             HostRef::from_val(arg)
         };
         ExiPyResult::ok_none()
-    }
+    })
 }
 
 unsafe extern "C" fn filter_parse(
@@ -165,7 +165,7 @@ unsafe extern "C" fn filter_parse(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -196,7 +196,7 @@ unsafe extern "C" fn filter_parse(
         }
         let r = call_method(parent.as_ptr(), b"parse\0", &[*argv]);
         discard_result(r)
-    }
+    })
 }
 
 macro_rules! forward_ch {

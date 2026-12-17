@@ -264,7 +264,7 @@ unsafe extern "C" fn xmlgen_new(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         let args = if argc > 0 && !argv.is_null() {
             core::slice::from_raw_parts(argv, argc)
         } else {
@@ -341,15 +341,15 @@ unsafe extern "C" fn xmlgen_new(
             short_empty,
         }));
         ExiPyResult::ok(ExiPyVal::obj(ptr.cast::<c_void>(), &TYPE_DEF))
-    }
+    })
 }
 
 unsafe extern "C" fn xmlgen_free(handle: *mut c_void) {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if !handle.is_null() {
             drop(Box::from_raw(handle.cast::<XMLGeneratorState>()));
         }
-    }
+    })
 }
 
 unsafe extern "C" fn xmlgen_start_doc(
@@ -357,7 +357,7 @@ unsafe extern "C" fn xmlgen_start_doc(
     argc: usize,
     _argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 0 {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -368,7 +368,7 @@ unsafe extern "C" fn xmlgen_start_doc(
         let decl =
             format!("<?xml version=\"1.0\" encoding=\"{}\"?>\n", st.encoding);
         st.write_raw_str(&decl)
-    }
+    })
 }
 
 unsafe extern "C" fn xmlgen_end_doc(
@@ -376,7 +376,7 @@ unsafe extern "C" fn xmlgen_end_doc(
     argc: usize,
     _argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 0 {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -391,7 +391,7 @@ unsafe extern "C" fn xmlgen_end_doc(
             );
         }
         ExiPyResult::ok_none()
-    }
+    })
 }
 
 unsafe extern "C" fn xmlgen_start_prefix(
@@ -399,7 +399,7 @@ unsafe extern "C" fn xmlgen_start_prefix(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 2 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -428,7 +428,7 @@ unsafe extern "C" fn xmlgen_start_prefix(
         let st = &mut *handle.cast::<XMLGeneratorState>();
         st.pending_ns.push((String::from(prefix), String::from(uri)));
         ExiPyResult::ok_none()
-    }
+    })
 }
 
 unsafe extern "C" fn xmlgen_end_prefix(
@@ -468,7 +468,7 @@ fn emit_attrs_from_mapping(
             k: *const ExiPyVal,
             v: *const ExiPyVal,
         ) -> bool {
-            unsafe {
+            crate::python::ffi::guard(|| unsafe {
                 let c = &mut *ctx.cast::<Ctx<'_>>();
                 let val_s = (*v).as_utf8().unwrap_or("");
                 if c.is_ns && (*k).tag == ExiPyValTag::PyObj {
@@ -483,7 +483,7 @@ fn emit_attrs_from_mapping(
                     c.pairs.push((String::from(ks), String::from(val_s)));
                 }
                 true
-            }
+            })
         }
         let mut ctx = Ctx { pairs: &mut pairs, is_ns };
         let dr = dict_foreach(attrs_val.ptr, cb, (&raw mut ctx).cast());
@@ -527,7 +527,7 @@ fn emit_attrs_from_mapping(
             k: *const ExiPyVal,
             v: *const ExiPyVal,
         ) -> bool {
-            unsafe {
+            crate::python::ffi::guard(|| unsafe {
                 let c = &mut *ctx.cast::<Ctx<'_>>();
                 let val_s = (*v).as_utf8().unwrap_or("");
                 if c.is_ns && (*k).tag == ExiPyValTag::PyObj {
@@ -553,7 +553,7 @@ fn emit_attrs_from_mapping(
                     ));
                 }
                 true
-            }
+            })
         }
         let mut ctx = Ctx { entries: &mut entries, is_ns };
         let _ = dict_foreach(a_st.attrs.as_ptr(), cb, (&raw mut ctx).cast());
@@ -580,7 +580,7 @@ unsafe extern "C" fn xmlgen_start_elem(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 2 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -610,7 +610,7 @@ unsafe extern "C" fn xmlgen_start_elem(
             }
         }
         emit_attrs_from_mapping(&mut st.writer, &args[1], false)
-    }
+    })
 }
 
 unsafe extern "C" fn xmlgen_end_elem(
@@ -618,7 +618,7 @@ unsafe extern "C" fn xmlgen_end_elem(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -634,7 +634,7 @@ unsafe extern "C" fn xmlgen_end_elem(
             );
         }
         ExiPyResult::ok_none()
-    }
+    })
 }
 
 unsafe extern "C" fn xmlgen_start_elem_ns(
@@ -642,7 +642,7 @@ unsafe extern "C" fn xmlgen_start_elem_ns(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 3 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -695,7 +695,7 @@ unsafe extern "C" fn xmlgen_start_elem_ns(
             }
         }
         emit_attrs_from_mapping(&mut st.writer, &args[2], true)
-    }
+    })
 }
 
 unsafe extern "C" fn xmlgen_end_elem_ns(
@@ -703,7 +703,7 @@ unsafe extern "C" fn xmlgen_end_elem_ns(
     argc: usize,
     _argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 2 {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -718,7 +718,7 @@ unsafe extern "C" fn xmlgen_end_elem_ns(
             );
         }
         ExiPyResult::ok_none()
-    }
+    })
 }
 
 unsafe extern "C" fn xmlgen_chars(
@@ -726,7 +726,7 @@ unsafe extern "C" fn xmlgen_chars(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -747,7 +747,7 @@ unsafe extern "C" fn xmlgen_chars(
             );
         }
         ExiPyResult::ok_none()
-    }
+    })
 }
 
 unsafe extern "C" fn xmlgen_pi(
@@ -755,7 +755,7 @@ unsafe extern "C" fn xmlgen_pi(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 2 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -783,7 +783,7 @@ unsafe extern "C" fn xmlgen_pi(
             );
         }
         ExiPyResult::ok_none()
-    }
+    })
 }
 
 unsafe extern "C" fn xmlgen_comment(
@@ -791,7 +791,7 @@ unsafe extern "C" fn xmlgen_comment(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -812,7 +812,7 @@ unsafe extern "C" fn xmlgen_comment(
             );
         }
         ExiPyResult::ok_none()
-    }
+    })
 }
 
 static METHODS: &[ExiPyMethodDef] = &[

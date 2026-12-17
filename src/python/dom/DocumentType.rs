@@ -34,15 +34,15 @@ unsafe extern "C" fn dt_new(
 }
 
 unsafe extern "C" fn dt_name_get(handle: *const c_void) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         let h = &*handle.cast::<DomNodeHandle>();
         let inner = h.doc.borrow();
         ExiPyResult::ok(str_to_val(inner.doc().node_name(h.node)))
-    }
+    })
 }
 
 unsafe extern "C" fn dt_public_get(handle: *const c_void) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         let h = &*handle.cast::<DomNodeHandle>();
         let inner = h.doc.borrow();
         let dtd = inner.doc().raw(h.node).cast::<crate::dom::raw::RawDtd>();
@@ -55,11 +55,11 @@ unsafe extern "C" fn dt_public_get(handle: *const c_void) -> ExiPyResult {
             Ok(s) if !s.is_empty() => ExiPyResult::ok(str_to_val(s)),
             _ => ExiPyResult::ok_none(),
         }
-    }
+    })
 }
 
 unsafe extern "C" fn dt_system_get(handle: *const c_void) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         let h = &*handle.cast::<DomNodeHandle>();
         let inner = h.doc.borrow();
         let dtd = inner.doc().raw(h.node).cast::<crate::dom::raw::RawDtd>();
@@ -72,7 +72,7 @@ unsafe extern "C" fn dt_system_get(handle: *const c_void) -> ExiPyResult {
             Ok(s) if !s.is_empty() => ExiPyResult::ok(str_to_val(s)),
             _ => ExiPyResult::ok_none(),
         }
-    }
+    })
 }
 
 static METHODS: &[ExiPyMethodDef] = &[ExiPyMethodDef::SENTINEL];

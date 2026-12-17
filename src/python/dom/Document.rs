@@ -191,7 +191,7 @@ unsafe extern "C" fn doc_create_elem(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -210,7 +210,7 @@ unsafe extern "C" fn doc_create_elem(
             Ok(id) => ExiPyResult::ok(wrap_node(h.doc.clone(), id)),
             Err(e) => dom_err_from_exi(e),
         }
-    }
+    })
 }
 
 unsafe extern "C" fn doc_create_elem_ns(
@@ -218,7 +218,7 @@ unsafe extern "C" fn doc_create_elem_ns(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 2 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -249,7 +249,7 @@ unsafe extern "C" fn doc_create_elem_ns(
             Ok(id) => ExiPyResult::ok(wrap_node(h.doc.clone(), id)),
             Err(e) => dom_err_from_exi(e),
         }
-    }
+    })
 }
 
 unsafe extern "C" fn doc_create_text(
@@ -257,7 +257,7 @@ unsafe extern "C" fn doc_create_text(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -273,7 +273,7 @@ unsafe extern "C" fn doc_create_text(
         let h = &*handle.cast::<DomNodeHandle>();
         let id = h.doc.borrow_mut().doc_mut().new_text(text);
         ExiPyResult::ok(wrap_node(h.doc.clone(), id))
-    }
+    })
 }
 
 unsafe extern "C" fn doc_create_comment(
@@ -281,7 +281,7 @@ unsafe extern "C" fn doc_create_comment(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -297,7 +297,7 @@ unsafe extern "C" fn doc_create_comment(
         let h = &*handle.cast::<DomNodeHandle>();
         let id = h.doc.borrow_mut().doc_mut().new_comment(text);
         ExiPyResult::ok(wrap_node(h.doc.clone(), id))
-    }
+    })
 }
 
 unsafe extern "C" fn doc_create_pi(
@@ -305,7 +305,7 @@ unsafe extern "C" fn doc_create_pi(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 2 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -328,7 +328,7 @@ unsafe extern "C" fn doc_create_pi(
         let h = &*handle.cast::<DomNodeHandle>();
         let id = h.doc.borrow_mut().doc_mut().new_pi(target, data);
         ExiPyResult::ok(wrap_node(h.doc.clone(), id))
-    }
+    })
 }
 
 unsafe extern "C" fn doc_create_attr(
@@ -336,7 +336,7 @@ unsafe extern "C" fn doc_create_attr(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -355,7 +355,7 @@ unsafe extern "C" fn doc_create_attr(
             Ok(id) => ExiPyResult::ok(wrap_node(h.doc.clone(), id)),
             Err(e) => dom_err_from_exi(e),
         }
-    }
+    })
 }
 
 unsafe extern "C" fn doc_create_attr_ns(
@@ -363,7 +363,7 @@ unsafe extern "C" fn doc_create_attr_ns(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 2 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -394,7 +394,7 @@ unsafe extern "C" fn doc_create_attr_ns(
             Ok(id) => ExiPyResult::ok(wrap_node(h.doc.clone(), id)),
             Err(e) => dom_err_from_exi(e),
         }
-    }
+    })
 }
 
 unsafe extern "C" fn doc_create_frag(
@@ -402,7 +402,7 @@ unsafe extern "C" fn doc_create_frag(
     argc: usize,
     _argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 0 {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -418,7 +418,7 @@ unsafe extern "C" fn doc_create_frag(
         inner.mark_fragment(id);
         drop(inner);
         ExiPyResult::ok(wrap_node(h.doc.clone(), id))
-    }
+    })
 }
 
 unsafe extern "C" fn doc_import_node(
@@ -426,7 +426,7 @@ unsafe extern "C" fn doc_import_node(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc < 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -468,7 +468,7 @@ unsafe extern "C" fn doc_import_node(
             Ok(id) => ExiPyResult::ok(wrap_node(h.doc.clone(), id)),
             Err(e) => dom_err_from_exi(e),
         }
-    }
+    })
 }
 
 fn find_by_id_rec(
@@ -502,7 +502,7 @@ unsafe extern "C" fn doc_get_by_id(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -524,7 +524,7 @@ unsafe extern "C" fn doc_get_by_id(
             Some(n) => ExiPyResult::ok(wrap_node(h.doc.clone(), n)),
             None => ExiPyResult::ok_none(),
         }
-    }
+    })
 }
 
 pub(crate) fn load_grammar_set(
@@ -549,7 +549,7 @@ unsafe extern "C" fn doc_toexi(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         let args = if argc > 0 && !argv.is_null() {
             core::slice::from_raw_parts(argv, argc)
         } else {
@@ -631,21 +631,21 @@ unsafe extern "C" fn doc_toexi(
             cap: manual.capacity(),
             type_def: ptr::null(),
         })
-    }
+    })
 }
 
 unsafe extern "C" fn doc_elem_get(handle: *const c_void) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         let h = &*handle.cast::<DomNodeHandle>();
         match h.doc.borrow().doc().root() {
             Some(id) => ExiPyResult::ok(wrap_node(h.doc.clone(), id)),
             None => ExiPyResult::ok_none(),
         }
-    }
+    })
 }
 
 unsafe extern "C" fn doc_doctype_get(handle: *const c_void) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         let h = &*handle.cast::<DomNodeHandle>();
         let found = {
             let inner = h.doc.borrow();
@@ -656,7 +656,7 @@ unsafe extern "C" fn doc_doctype_get(handle: *const c_void) -> ExiPyResult {
             Some(id) => ExiPyResult::ok(wrap_node(h.doc.clone(), id)),
             None => ExiPyResult::ok_none(),
         }
-    }
+    })
 }
 
 unsafe extern "C" fn doc_impl_get(_handle: *const c_void) -> ExiPyResult {

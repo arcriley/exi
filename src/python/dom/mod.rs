@@ -240,7 +240,7 @@ unsafe extern "C" fn fn_parse_string(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc < 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -276,7 +276,7 @@ unsafe extern "C" fn fn_parse_string(
             false
         };
         parse_bytes_with_schema(bytes, schema, strict)
-    }
+    })
 }
 
 unsafe extern "C" fn fn_parse(
@@ -284,7 +284,7 @@ unsafe extern "C" fn fn_parse(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc < 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -366,7 +366,7 @@ unsafe extern "C" fn fn_parse(
             ExiPyErr::TypeError,
             b"parse() expected filename or file-like object\0",
         )
-    }
+    })
 }
 
 unsafe extern "C" fn fn_get_impl(

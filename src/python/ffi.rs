@@ -243,6 +243,45 @@ impl ExiPyResult {
     }
 }
 
+/// What an export returns when its body panicked.
+pub trait Panicked {
+    fn panicked() -> Self;
+}
+
+impl Panicked for ExiPyResult {
+    fn panicked() -> Self {
+        Self::err(ExiPyErr::RuntimeError, b"internal error in libexi\0")
+    }
+}
+
+impl Panicked for () {
+    fn panicked() -> Self {}
+}
+
+/// Stops a dict iteration.
+impl Panicked for bool {
+    fn panicked() -> Self {
+        false
+    }
+}
+
+/// A length of -1 without an exception: Python raises `SystemError`.
+impl Panicked for isize {
+    fn panicked() -> Self {
+        -1
+    }
+}
+
+/// Runs an export's body, turning a panic into an error return.
+///
+/// A panic that reaches an `extern "C"` function aborts the process,
+/// and with it the Python interpreter. The panic message still goes to
+/// stderr. The C API does the same (`capi::imp`).
+pub fn guard<T: Panicked>(body: impl FnOnce() -> T) -> T {
+    std::panic::catch_unwind(core::panic::AssertUnwindSafe(body))
+        .unwrap_or_else(|_| T::panicked())
+}
+
 pub type ExiPyNewFn =
     unsafe extern "C" fn(argc: usize, argv: *const ExiPyVal) -> ExiPyResult;
 pub type ExiPyFreeFn = unsafe extern "C" fn(handle: *mut c_void);
@@ -533,11 +572,11 @@ static HOST_OPS: std::sync::OnceLock<ExiPyHostOps> =
 /// module initialization.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn exi_py_register_host_ops(ops: *const ExiPyHostOps) {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if !ops.is_null() {
             let _ = HOST_OPS.set(*ops);
         }
-    }
+    })
 }
 
 /// Returns the registered host runtime operations table, if any.
@@ -570,9 +609,9 @@ impl ExiPyStr {
 /// `s` must have been returned by a exi FFI function and not yet freed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn exi_py_str_free(s: ExiPyStr) {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if !s.ptr.is_null() && s.cap > 0 {
             drop(alloc::vec::Vec::from_raw_parts(s.ptr, s.len, s.cap));
         }
-    }
+    })
 }

@@ -168,26 +168,26 @@ unsafe extern "C" fn nnm_new(
 }
 
 unsafe extern "C" fn nnm_free(handle: *mut c_void) {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if !handle.is_null() {
             drop(Box::from_raw(handle.cast::<NamedNodeMapState>()));
         }
-    }
+    })
 }
 
 unsafe extern "C" fn nnm_len(handle: *const c_void) -> isize {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         let st = &*handle.cast::<NamedNodeMapState>();
         let inner = st.doc.borrow();
         inner.doc().attributes(st.element).count() as isize
-    }
+    })
 }
 
 unsafe extern "C" fn nnm_contains(
     handle: *const c_void,
     key: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         let Some(name) = (&*key).as_utf8() else {
             return ExiPyResult::ok(ExiPyVal::bool(false));
         };
@@ -196,14 +196,14 @@ unsafe extern "C" fn nnm_contains(
         let found =
             find_attr_by_qname(inner.doc(), st.element, name).is_some();
         ExiPyResult::ok(ExiPyVal::bool(found))
-    }
+    })
 }
 
 unsafe extern "C" fn nnm_getitem(
     handle: *const c_void,
     key: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         let k = &*key;
         let st = &*handle.cast::<NamedNodeMapState>();
         let inner = st.doc.borrow();
@@ -238,7 +238,7 @@ unsafe extern "C" fn nnm_getitem(
             );
         }
         ExiPyResult::err(ExiPyErr::TypeError, b"key must be str or int\0")
-    }
+    })
 }
 
 unsafe extern "C" fn nnm_length_get(handle: *const c_void) -> ExiPyResult {
@@ -250,7 +250,7 @@ unsafe extern "C" fn nnm_item(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -273,7 +273,7 @@ unsafe extern "C" fn nnm_item(
             Some(attr) => ExiPyResult::ok(wrap_node(st.doc.clone(), attr)),
             None => ExiPyResult::ok_none(),
         }
-    }
+    })
 }
 
 unsafe extern "C" fn nnm_get_named(
@@ -281,7 +281,7 @@ unsafe extern "C" fn nnm_get_named(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -300,7 +300,7 @@ unsafe extern "C" fn nnm_get_named(
             Some(attr) => ExiPyResult::ok(wrap_node(st.doc.clone(), attr)),
             None => ExiPyResult::ok_none(),
         }
-    }
+    })
 }
 
 unsafe extern "C" fn nnm_set_named(
@@ -308,7 +308,7 @@ unsafe extern "C" fn nnm_set_named(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -337,7 +337,7 @@ unsafe extern "C" fn nnm_set_named(
             return super::inner::dom_err_from_exi(e);
         }
         ExiPyResult::ok_none()
-    }
+    })
 }
 
 unsafe extern "C" fn nnm_remove_named(
@@ -345,7 +345,7 @@ unsafe extern "C" fn nnm_remove_named(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -390,7 +390,7 @@ unsafe extern "C" fn nnm_remove_named(
             Ok(d) => ExiPyResult::ok(wrap_node(st.doc.clone(), d)),
             Err(e) => super::inner::dom_err_from_exi(e),
         }
-    }
+    })
 }
 
 unsafe extern "C" fn nnm_get_named_ns(
@@ -398,7 +398,7 @@ unsafe extern "C" fn nnm_get_named_ns(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 2 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -428,7 +428,7 @@ unsafe extern "C" fn nnm_get_named_ns(
             Some(attr) => ExiPyResult::ok(wrap_node(st.doc.clone(), attr)),
             None => ExiPyResult::ok_none(),
         }
-    }
+    })
 }
 
 unsafe extern "C" fn nnm_remove_named_ns(
@@ -436,7 +436,7 @@ unsafe extern "C" fn nnm_remove_named_ns(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 2 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -472,7 +472,7 @@ unsafe extern "C" fn nnm_remove_named_ns(
         inner.doc_mut().unlink(id);
         drop(inner);
         ExiPyResult::ok(wrap_node(st.doc.clone(), id))
-    }
+    })
 }
 
 fn build_attr_dict(st: &NamedNodeMapState) -> Result<HostRef, ExiPyResult> {
@@ -503,7 +503,7 @@ unsafe extern "C" fn nnm_keys(
     argc: usize,
     _argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 0 {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -519,7 +519,7 @@ unsafe extern "C" fn nnm_keys(
             ),
             Err(e) => e,
         }
-    }
+    })
 }
 
 unsafe extern "C" fn nnm_items(
@@ -527,7 +527,7 @@ unsafe extern "C" fn nnm_items(
     argc: usize,
     _argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 0 {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -543,7 +543,7 @@ unsafe extern "C" fn nnm_items(
             ),
             Err(e) => e,
         }
-    }
+    })
 }
 
 unsafe extern "C" fn nnm_values(
@@ -551,7 +551,7 @@ unsafe extern "C" fn nnm_values(
     argc: usize,
     _argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 0 {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -567,7 +567,7 @@ unsafe extern "C" fn nnm_values(
             ),
             Err(e) => e,
         }
-    }
+    })
 }
 
 static METHODS: &[ExiPyMethodDef] = &[

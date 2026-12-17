@@ -197,11 +197,11 @@ unsafe extern "C" fn elem_new(
 }
 
 unsafe extern "C" fn elem_tag_name_get(handle: *const c_void) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         let h = &*handle.cast::<DomNodeHandle>();
         let inner = h.doc.borrow();
         ExiPyResult::ok(str_to_val(&qname_of(inner.doc(), h.node)))
-    }
+    })
 }
 
 fn find_attr_qname(
@@ -217,7 +217,7 @@ unsafe extern "C" fn elem_get_attr(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -236,7 +236,7 @@ unsafe extern "C" fn elem_get_attr(
             Some(a) => ExiPyResult::ok(str_to_val(&inner.doc().content(a))),
             None => ExiPyResult::ok(ExiPyVal::static_str("")),
         }
-    }
+    })
 }
 
 unsafe extern "C" fn elem_set_attr(
@@ -244,7 +244,7 @@ unsafe extern "C" fn elem_set_attr(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 2 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -270,7 +270,7 @@ unsafe extern "C" fn elem_set_attr(
             return dom_err_from_exi(e);
         }
         ExiPyResult::ok_none()
-    }
+    })
 }
 
 unsafe extern "C" fn elem_remove_attr(
@@ -278,7 +278,7 @@ unsafe extern "C" fn elem_remove_attr(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -298,7 +298,7 @@ unsafe extern "C" fn elem_remove_attr(
             inner.doc_mut().unlink(a);
         }
         ExiPyResult::ok_none()
-    }
+    })
 }
 
 unsafe extern "C" fn elem_has_attr(
@@ -306,7 +306,7 @@ unsafe extern "C" fn elem_has_attr(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -324,7 +324,7 @@ unsafe extern "C" fn elem_has_attr(
         ExiPyResult::ok(ExiPyVal::bool(
             find_attr_qname(inner.doc(), h.node, name).is_some(),
         ))
-    }
+    })
 }
 
 unsafe extern "C" fn elem_get_attr_ns(
@@ -332,7 +332,7 @@ unsafe extern "C" fn elem_get_attr_ns(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 2 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -362,7 +362,7 @@ unsafe extern "C" fn elem_get_attr_ns(
             Some(v) => ExiPyResult::ok(str_to_val(&v)),
             None => ExiPyResult::ok(ExiPyVal::static_str("")),
         }
-    }
+    })
 }
 
 unsafe extern "C" fn elem_set_attr_ns(
@@ -370,7 +370,7 @@ unsafe extern "C" fn elem_set_attr_ns(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 3 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -407,7 +407,7 @@ unsafe extern "C" fn elem_set_attr_ns(
             return dom_err_from_exi(e);
         }
         ExiPyResult::ok_none()
-    }
+    })
 }
 
 unsafe extern "C" fn elem_remove_attr_ns(
@@ -415,7 +415,7 @@ unsafe extern "C" fn elem_remove_attr_ns(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 2 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -445,7 +445,7 @@ unsafe extern "C" fn elem_remove_attr_ns(
             inner.doc_mut().unlink(a);
         }
         ExiPyResult::ok_none()
-    }
+    })
 }
 
 unsafe extern "C" fn elem_has_attr_ns(
@@ -453,7 +453,7 @@ unsafe extern "C" fn elem_has_attr_ns(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 2 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -482,7 +482,7 @@ unsafe extern "C" fn elem_has_attr_ns(
         ExiPyResult::ok(ExiPyVal::bool(
             inner.doc().attribute_node(h.node, (uri, local)).is_some(),
         ))
-    }
+    })
 }
 
 unsafe extern "C" fn elem_get_attr_node(
@@ -490,7 +490,7 @@ unsafe extern "C" fn elem_get_attr_node(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -509,7 +509,7 @@ unsafe extern "C" fn elem_get_attr_node(
             Some(a) => ExiPyResult::ok(wrap_node(h.doc.clone(), a)),
             None => ExiPyResult::ok_none(),
         }
-    }
+    })
 }
 
 unsafe extern "C" fn elem_set_attr_node(
@@ -517,7 +517,7 @@ unsafe extern "C" fn elem_set_attr_node(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -544,7 +544,7 @@ unsafe extern "C" fn elem_set_attr_node(
             return dom_err_from_exi(e);
         }
         ExiPyResult::ok_none()
-    }
+    })
 }
 
 unsafe extern "C" fn elem_remove_attr_node(
@@ -552,7 +552,7 @@ unsafe extern "C" fn elem_remove_attr_node(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -577,7 +577,7 @@ unsafe extern "C" fn elem_remove_attr_node(
         }
         inner.doc_mut().unlink(attr_h.node);
         ExiPyResult::ok(*argv)
-    }
+    })
 }
 
 unsafe extern "C" fn elem_get_attr_node_ns(
@@ -585,7 +585,7 @@ unsafe extern "C" fn elem_get_attr_node_ns(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 2 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -615,7 +615,7 @@ unsafe extern "C" fn elem_get_attr_node_ns(
             Some(a) => ExiPyResult::ok(wrap_node(h.doc.clone(), a)),
             None => ExiPyResult::ok_none(),
         }
-    }
+    })
 }
 
 pub(crate) fn collect_by_tag(
@@ -660,7 +660,7 @@ pub(crate) unsafe extern "C" fn elem_get_by_tag(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -680,7 +680,7 @@ pub(crate) unsafe extern "C" fn elem_get_by_tag(
             collect_by_tag(inner.doc(), h.node, name, &mut out);
         }
         ExiPyResult::ok(make_node_list(h.doc.clone(), out))
-    }
+    })
 }
 
 pub(crate) unsafe extern "C" fn elem_get_by_tag_ns(
@@ -688,7 +688,7 @@ pub(crate) unsafe extern "C" fn elem_get_by_tag_ns(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 2 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -719,7 +719,7 @@ pub(crate) unsafe extern "C" fn elem_get_by_tag_ns(
             collect_by_tag_ns(inner.doc(), h.node, uri, local, &mut out);
         }
         ExiPyResult::ok(make_node_list(h.doc.clone(), out))
-    }
+    })
 }
 
 unsafe extern "C" fn elem_set_id(

@@ -52,7 +52,7 @@ pub(crate) unsafe extern "C" fn sax_exception_init(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc < 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -80,7 +80,7 @@ pub(crate) unsafe extern "C" fn sax_exception_init(
             return res;
         }
         ExiPyResult::ok_none()
-    }
+    })
 }
 
 unsafe extern "C" fn sax_exception_str(handle: *const c_void) -> ExiPyResult {

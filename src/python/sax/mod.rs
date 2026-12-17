@@ -167,7 +167,7 @@ unsafe extern "C" fn fn_parse(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc < 2 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -192,7 +192,7 @@ unsafe extern "C" fn fn_parse(
             reader.error_handler = HostRef::from_val(&args[2]);
         }
         reader.parse_source(&args[0])
-    }
+    })
 }
 
 unsafe extern "C" fn fn_parse_string(
@@ -200,7 +200,7 @@ unsafe extern "C" fn fn_parse_string(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc < 2 || argv.is_null() {
             return ExiPyResult::err(
             ExiPyErr::TypeError,
@@ -231,7 +231,7 @@ unsafe extern "C" fn fn_parse_string(
             reader.error_handler = HostRef::from_val(&args[2]);
         }
         reader.feed_bytes(bytes, true)
-    }
+    })
 }
 
 fn collect_entities(val: &ExiPyVal) -> Vec<(String, String)> {
@@ -244,13 +244,13 @@ fn collect_entities(val: &ExiPyVal) -> Vec<(String, String)> {
         k: *const ExiPyVal,
         v: *const ExiPyVal,
     ) -> bool {
-        unsafe {
+        crate::python::ffi::guard(|| unsafe {
             let out = &mut *ctx.cast::<Vec<(String, String)>>();
             if let (Some(ks), Some(vs)) = ((*k).as_utf8(), (*v).as_utf8()) {
                 out.push((String::from(ks), String::from(vs)));
             }
             true
-        }
+        })
     }
     let _ = dict_foreach(val.ptr, cb, (&raw mut out).cast());
     out
@@ -279,7 +279,7 @@ unsafe extern "C" fn fn_escape(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc < 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -300,7 +300,7 @@ unsafe extern "C" fn fn_escape(
             Vec::new()
         };
         ExiPyResult::ok(str_to_val(&escape_str(data, &entities)))
-    }
+    })
 }
 
 unsafe extern "C" fn fn_unescape(
@@ -308,7 +308,7 @@ unsafe extern "C" fn fn_unescape(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc < 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -339,7 +339,7 @@ unsafe extern "C" fn fn_unescape(
             .replace("&gt;", ">")
             .replace("&amp;", "&");
         ExiPyResult::ok(str_to_val(&out))
-    }
+    })
 }
 
 unsafe extern "C" fn fn_quoteattr(
@@ -347,7 +347,7 @@ unsafe extern "C" fn fn_quoteattr(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc < 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -381,7 +381,7 @@ unsafe extern "C" fn fn_quoteattr(
             alloc::format!("\"{}\"", escaped)
         };
         ExiPyResult::ok(str_to_val(&quoted))
-    }
+    })
 }
 
 unsafe extern "C" fn fn_prepare_input_source(
@@ -389,7 +389,7 @@ unsafe extern "C" fn fn_prepare_input_source(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc < 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -426,7 +426,7 @@ unsafe extern "C" fn fn_prepare_input_source(
             ptr.cast::<c_void>(),
             &InputSource::TYPE_DEF,
         ))
-    }
+    })
 }
 
 static METHODS: &[ExiPyMethodDef] = &[

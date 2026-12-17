@@ -172,7 +172,7 @@ unsafe extern "C" fn attrs_new(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -201,19 +201,19 @@ unsafe extern "C" fn attrs_new(
             qnames: None,
         }));
         ExiPyResult::ok(ExiPyVal::obj(ptr.cast::<c_void>(), &TYPE_DEF))
-    }
+    })
 }
 
 pub(crate) unsafe extern "C" fn attrs_free(handle: *mut c_void) {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if !handle.is_null() {
             drop(Box::from_raw(handle.cast::<AttributesState>()));
         }
-    }
+    })
 }
 
 pub(crate) unsafe extern "C" fn attrs_len(handle: *const c_void) -> isize {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         let st = &*handle.cast::<AttributesState>();
         let mut count: isize = 0;
         unsafe extern "C" fn count_cb(
@@ -221,11 +221,11 @@ pub(crate) unsafe extern "C" fn attrs_len(handle: *const c_void) -> isize {
             _k: *const ExiPyVal,
             _v: *const ExiPyVal,
         ) -> bool {
-            unsafe {
+            crate::python::ffi::guard(|| unsafe {
                 let c = &mut *ctx.cast::<isize>();
                 *c += 1;
                 true
-            }
+            })
         }
         let result = super::host::dict_foreach(
             st.attrs.as_ptr(),
@@ -233,14 +233,14 @@ pub(crate) unsafe extern "C" fn attrs_len(handle: *const c_void) -> isize {
             (&raw mut count).cast(),
         );
         if result.err == ExiPyErr::Ok { count } else { -1 }
-    }
+    })
 }
 
 pub(crate) unsafe extern "C" fn attrs_contains_safe(
     handle: *const c_void,
     key: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         let st = &*handle.cast::<AttributesState>();
         let target = &*key;
         struct Ctx<'a> {
@@ -252,7 +252,7 @@ pub(crate) unsafe extern "C" fn attrs_contains_safe(
             k: *const ExiPyVal,
             _v: *const ExiPyVal,
         ) -> bool {
-            unsafe {
+            crate::python::ffi::guard(|| unsafe {
                 let c = &mut *ctx.cast::<Ctx<'_>>();
                 let kv = &*k;
                 if let (Some(ts), Some(ks)) =
@@ -285,7 +285,7 @@ pub(crate) unsafe extern "C" fn attrs_contains_safe(
                     }
                 }
                 true
-            }
+            })
         }
         let mut ctx = Ctx { target, found: false };
         let r = super::host::dict_foreach(
@@ -297,17 +297,17 @@ pub(crate) unsafe extern "C" fn attrs_contains_safe(
             return r;
         }
         ExiPyResult::ok(ExiPyVal::bool(ctx.found))
-    }
+    })
 }
 
 pub(crate) unsafe extern "C" fn attrs_getitem(
     handle: *const c_void,
     key: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         let st = &*handle.cast::<AttributesState>();
         call_method(st.attrs.as_ptr(), b"__getitem__\0", &[*key])
-    }
+    })
 }
 
 unsafe extern "C" fn attrs_get_length(
@@ -315,7 +315,7 @@ unsafe extern "C" fn attrs_get_length(
     argc: usize,
     _argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 0 {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -323,7 +323,7 @@ unsafe extern "C" fn attrs_get_length(
             );
         }
         ExiPyResult::ok(ExiPyVal::int(attrs_len(handle)))
-    }
+    })
 }
 
 unsafe extern "C" fn attrs_get_type(
@@ -346,7 +346,7 @@ unsafe extern "C" fn attrs_get_value(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -354,7 +354,7 @@ unsafe extern "C" fn attrs_get_value(
             );
         }
         attrs_getitem(handle, argv)
-    }
+    })
 }
 
 unsafe extern "C" fn attrs_get_name_by_qname(
@@ -362,7 +362,7 @@ unsafe extern "C" fn attrs_get_name_by_qname(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -375,7 +375,7 @@ unsafe extern "C" fn attrs_get_name_by_qname(
         }
         let _ = super::host::discard_result(r);
         ExiPyResult::ok(*argv)
-    }
+    })
 }
 
 unsafe extern "C" fn attrs_get_names(
@@ -383,7 +383,7 @@ unsafe extern "C" fn attrs_get_names(
     argc: usize,
     _argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 0 {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -392,7 +392,7 @@ unsafe extern "C" fn attrs_get_names(
         }
         let st = &*handle.cast::<AttributesState>();
         call_method(st.attrs.as_ptr(), b"keys\0", &[])
-    }
+    })
 }
 
 unsafe extern "C" fn attrs_items(
@@ -400,7 +400,7 @@ unsafe extern "C" fn attrs_items(
     argc: usize,
     _argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 0 {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -409,7 +409,7 @@ unsafe extern "C" fn attrs_items(
         }
         let st = &*handle.cast::<AttributesState>();
         call_method(st.attrs.as_ptr(), b"items\0", &[])
-    }
+    })
 }
 
 unsafe extern "C" fn attrs_values(
@@ -417,7 +417,7 @@ unsafe extern "C" fn attrs_values(
     argc: usize,
     _argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 0 {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -426,7 +426,7 @@ unsafe extern "C" fn attrs_values(
         }
         let st = &*handle.cast::<AttributesState>();
         call_method(st.attrs.as_ptr(), b"values\0", &[])
-    }
+    })
 }
 
 unsafe extern "C" fn attrs_get(
@@ -434,7 +434,7 @@ unsafe extern "C" fn attrs_get(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc < 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -455,7 +455,7 @@ unsafe extern "C" fn attrs_get(
         };
         let st = &*handle.cast::<AttributesState>();
         call_method(st.attrs.as_ptr(), b"get\0", &[args[0], alt])
-    }
+    })
 }
 
 unsafe extern "C" fn attrs_copy(
@@ -463,7 +463,7 @@ unsafe extern "C" fn attrs_copy(
     argc: usize,
     _argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 0 {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -486,7 +486,7 @@ unsafe extern "C" fn attrs_copy(
             qnames: None,
         }));
         ExiPyResult::ok(ExiPyVal::obj(ptr.cast::<c_void>(), &TYPE_DEF))
-    }
+    })
 }
 
 static METHODS: &[ExiPyMethodDef] = &[

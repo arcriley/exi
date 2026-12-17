@@ -106,18 +106,18 @@ unsafe extern "C" fn text_new(
 pub(crate) unsafe extern "C" fn chardata_get(
     handle: *const c_void,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         let h = &*handle.cast::<DomNodeHandle>();
         let inner = h.doc.borrow();
         ExiPyResult::ok(str_to_val(&inner.doc().content(h.node)))
-    }
+    })
 }
 
 pub(crate) unsafe extern "C" fn chardata_set(
     handle: *mut c_void,
     val: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         let Some(s) = (*val).as_utf8() else {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -130,22 +130,22 @@ pub(crate) unsafe extern "C" fn chardata_set(
             return dom_err_from_exi(e);
         }
         ExiPyResult::ok_none()
-    }
+    })
 }
 
 pub(crate) unsafe extern "C" fn chardata_len(
     handle: *const c_void,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         let h = &*handle.cast::<DomNodeHandle>();
         let inner = h.doc.borrow();
         let len = inner.doc().content(h.node).chars().count();
         ExiPyResult::ok(ExiPyVal::int(len as isize))
-    }
+    })
 }
 
 unsafe extern "C" fn text_whole_get(handle: *const c_void) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         let h = &*handle.cast::<DomNodeHandle>();
         let inner = h.doc.borrow();
         let d = inner.doc();
@@ -167,7 +167,7 @@ unsafe extern "C" fn text_whole_get(handle: *const c_void) -> ExiPyResult {
             cur = d.next_sibling(n);
         }
         ExiPyResult::ok(str_to_val(&out))
-    }
+    })
 }
 
 unsafe extern "C" fn text_substring(
@@ -175,7 +175,7 @@ unsafe extern "C" fn text_substring(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 2 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -206,7 +206,7 @@ unsafe extern "C" fn text_substring(
         let end = (off + args[1].int_val as usize).min(chars.len());
         let s: String = chars[off..end].iter().collect();
         ExiPyResult::ok(str_to_val(&s))
-    }
+    })
 }
 
 unsafe extern "C" fn text_append_data(
@@ -214,7 +214,7 @@ unsafe extern "C" fn text_append_data(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -233,7 +233,7 @@ unsafe extern "C" fn text_append_data(
             return dom_err_from_exi(e);
         }
         ExiPyResult::ok_none()
-    }
+    })
 }
 
 unsafe extern "C" fn text_replace_data(
@@ -241,7 +241,7 @@ unsafe extern "C" fn text_replace_data(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 3 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -285,7 +285,7 @@ unsafe extern "C" fn text_replace_data(
             return dom_err_from_exi(e);
         }
         ExiPyResult::ok_none()
-    }
+    })
 }
 
 unsafe extern "C" fn text_insert_data(
@@ -293,7 +293,7 @@ unsafe extern "C" fn text_insert_data(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 2 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -303,7 +303,7 @@ unsafe extern "C" fn text_insert_data(
         let args = core::slice::from_raw_parts(argv, 2);
         let rep_args = [args[0], ExiPyVal::int(0), args[1]];
         text_replace_data(handle, 3, rep_args.as_ptr())
-    }
+    })
 }
 
 unsafe extern "C" fn text_delete_data(
@@ -311,7 +311,7 @@ unsafe extern "C" fn text_delete_data(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 2 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -321,7 +321,7 @@ unsafe extern "C" fn text_delete_data(
         let args = core::slice::from_raw_parts(argv, 2);
         let rep_args = [args[0], args[1], ExiPyVal::static_str("")];
         text_replace_data(handle, 3, rep_args.as_ptr())
-    }
+    })
 }
 
 unsafe extern "C" fn text_split(
@@ -329,7 +329,7 @@ unsafe extern "C" fn text_split(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -370,7 +370,7 @@ unsafe extern "C" fn text_split(
             new_node
         };
         ExiPyResult::ok(wrap_node(h.doc.clone(), new_node))
-    }
+    })
 }
 
 static METHODS: &[ExiPyMethodDef] = &[

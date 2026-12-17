@@ -42,7 +42,7 @@ unsafe extern "C" fn dom_exc_init(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         let args = if argc > 0 && !argv.is_null() {
             core::slice::from_raw_parts(argv, argc)
         } else {
@@ -63,7 +63,7 @@ unsafe extern "C" fn dom_exc_init(
             return r;
         }
         set_attr(handle, b"code\0", &code)
-    }
+    })
 }
 
 unsafe extern "C" fn dom_exc_str(handle: *const c_void) -> ExiPyResult {
@@ -109,7 +109,7 @@ macro_rules! dom_exc_sub {
                 argc: usize,
                 argv: *const ExiPyVal,
             ) -> ExiPyResult {
-                unsafe {
+                crate::python::ffi::guard(|| unsafe {
                     let args = if argc > 0 && !argv.is_null() {
                         core::slice::from_raw_parts(argv, argc)
                     } else {
@@ -127,7 +127,7 @@ macro_rules! dom_exc_sub {
                         return r;
                     }
                     set_attr(handle, b"code\0", &ExiPyVal::int($code))
-                }
+                })
             }
             pub static TYPE_DEF: ExiPyTypeDef = ExiPyTypeDef {
                 name: $name.as_ptr().cast::<c_char>(),

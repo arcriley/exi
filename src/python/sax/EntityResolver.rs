@@ -42,11 +42,11 @@ unsafe extern "C" fn er_new(
 }
 
 unsafe extern "C" fn er_free(handle: *mut c_void) {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if !handle.is_null() {
             drop(Box::from_raw(handle.cast::<EntityResolverState>()));
         }
-    }
+    })
 }
 
 unsafe extern "C" fn er_resolve(
@@ -54,7 +54,7 @@ unsafe extern "C" fn er_resolve(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 2 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -63,7 +63,7 @@ unsafe extern "C" fn er_resolve(
         }
         let args = core::slice::from_raw_parts(argv, 2);
         ExiPyResult::ok(args[1])
-    }
+    })
 }
 
 static METHODS: &[ExiPyMethodDef] = &[

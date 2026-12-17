@@ -145,7 +145,7 @@ unsafe extern "C" fn is_new(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         let sys_id = if argc >= 1 && !argv.is_null() {
             let arg = &*argv;
             match opt_str_arg(arg) {
@@ -163,15 +163,15 @@ unsafe extern "C" fn is_new(
             char_stream: None,
         }));
         ExiPyResult::ok(ExiPyVal::obj(ptr.cast::<c_void>(), &TYPE_DEF))
-    }
+    })
 }
 
 unsafe extern "C" fn is_free(handle: *mut c_void) {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if !handle.is_null() {
             drop(Box::from_raw(handle.cast::<InputSourceState>()));
         }
-    }
+    })
 }
 
 unsafe extern "C" fn is_set_public(
@@ -179,7 +179,7 @@ unsafe extern "C" fn is_set_public(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -192,7 +192,7 @@ unsafe extern "C" fn is_set_public(
             Err(e) => return e,
         }
         ExiPyResult::ok_none()
-    }
+    })
 }
 
 unsafe extern "C" fn is_get_public(
@@ -200,7 +200,7 @@ unsafe extern "C" fn is_get_public(
     argc: usize,
     _argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 0 {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -212,7 +212,7 @@ unsafe extern "C" fn is_get_public(
             Some(s) => ExiPyResult::ok(str_to_val(s)),
             None => ExiPyResult::ok_none(),
         }
-    }
+    })
 }
 
 unsafe extern "C" fn is_set_system(
@@ -220,7 +220,7 @@ unsafe extern "C" fn is_set_system(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -233,7 +233,7 @@ unsafe extern "C" fn is_set_system(
             Err(e) => return e,
         }
         ExiPyResult::ok_none()
-    }
+    })
 }
 
 unsafe extern "C" fn is_get_system(
@@ -241,7 +241,7 @@ unsafe extern "C" fn is_get_system(
     argc: usize,
     _argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 0 {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -253,7 +253,7 @@ unsafe extern "C" fn is_get_system(
             Some(s) => ExiPyResult::ok(str_to_val(s)),
             None => ExiPyResult::ok_none(),
         }
-    }
+    })
 }
 
 unsafe extern "C" fn is_set_encoding(
@@ -261,7 +261,7 @@ unsafe extern "C" fn is_set_encoding(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -274,7 +274,7 @@ unsafe extern "C" fn is_set_encoding(
             Err(e) => return e,
         }
         ExiPyResult::ok_none()
-    }
+    })
 }
 
 unsafe extern "C" fn is_get_encoding(
@@ -282,7 +282,7 @@ unsafe extern "C" fn is_get_encoding(
     argc: usize,
     _argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 0 {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -294,7 +294,7 @@ unsafe extern "C" fn is_get_encoding(
             Some(s) => ExiPyResult::ok(str_to_val(s)),
             None => ExiPyResult::ok_none(),
         }
-    }
+    })
 }
 
 unsafe extern "C" fn is_set_byte(
@@ -302,7 +302,7 @@ unsafe extern "C" fn is_set_byte(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -317,7 +317,7 @@ unsafe extern "C" fn is_set_byte(
             HostRef::from_val(arg)
         };
         ExiPyResult::ok_none()
-    }
+    })
 }
 
 unsafe extern "C" fn is_get_byte(
@@ -325,7 +325,7 @@ unsafe extern "C" fn is_get_byte(
     argc: usize,
     _argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 0 {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -337,7 +337,7 @@ unsafe extern "C" fn is_get_byte(
             Some(r) => ExiPyResult::ok(r.to_owned_val()),
             None => ExiPyResult::ok_none(),
         }
-    }
+    })
 }
 
 unsafe extern "C" fn is_set_char(
@@ -345,7 +345,7 @@ unsafe extern "C" fn is_set_char(
     argc: usize,
     argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 1 || argv.is_null() {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -360,7 +360,7 @@ unsafe extern "C" fn is_set_char(
             HostRef::from_val(arg)
         };
         ExiPyResult::ok_none()
-    }
+    })
 }
 
 unsafe extern "C" fn is_get_char(
@@ -368,7 +368,7 @@ unsafe extern "C" fn is_get_char(
     argc: usize,
     _argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 0 {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -380,7 +380,7 @@ unsafe extern "C" fn is_get_char(
             Some(r) => ExiPyResult::ok(r.to_owned_val()),
             None => ExiPyResult::ok_none(),
         }
-    }
+    })
 }
 
 static METHODS: &[ExiPyMethodDef] = &[

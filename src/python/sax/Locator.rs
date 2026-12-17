@@ -98,11 +98,11 @@ unsafe extern "C" fn loc_new(
 }
 
 unsafe extern "C" fn loc_free(handle: *mut c_void) {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if !handle.is_null() {
             drop(Box::from_raw(handle.cast::<LocatorState>()));
         }
-    }
+    })
 }
 
 unsafe extern "C" fn loc_get_col(
@@ -110,7 +110,7 @@ unsafe extern "C" fn loc_get_col(
     argc: usize,
     _argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 0 {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -119,7 +119,7 @@ unsafe extern "C" fn loc_get_col(
         }
         let st = &*handle.cast::<LocatorState>();
         ExiPyResult::ok(ExiPyVal::int(st.column))
-    }
+    })
 }
 
 unsafe extern "C" fn loc_get_line(
@@ -127,7 +127,7 @@ unsafe extern "C" fn loc_get_line(
     argc: usize,
     _argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 0 {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -136,7 +136,7 @@ unsafe extern "C" fn loc_get_line(
         }
         let st = &*handle.cast::<LocatorState>();
         ExiPyResult::ok(ExiPyVal::int(st.line))
-    }
+    })
 }
 
 unsafe extern "C" fn loc_get_public(
@@ -144,7 +144,7 @@ unsafe extern "C" fn loc_get_public(
     argc: usize,
     _argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 0 {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -156,7 +156,7 @@ unsafe extern "C" fn loc_get_public(
             Some(s) => ExiPyResult::ok(str_to_val(s)),
             None => ExiPyResult::ok_none(),
         }
-    }
+    })
 }
 
 unsafe extern "C" fn loc_get_system(
@@ -164,7 +164,7 @@ unsafe extern "C" fn loc_get_system(
     argc: usize,
     _argv: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         if argc != 0 {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -176,7 +176,7 @@ unsafe extern "C" fn loc_get_system(
             Some(s) => ExiPyResult::ok(str_to_val(s)),
             None => ExiPyResult::ok_none(),
         }
-    }
+    })
 }
 
 static METHODS: &[ExiPyMethodDef] = &[

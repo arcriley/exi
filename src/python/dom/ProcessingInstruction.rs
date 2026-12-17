@@ -35,18 +35,18 @@ unsafe extern "C" fn pi_new(
 }
 
 unsafe extern "C" fn pi_target_get(handle: *const c_void) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         let h = &*handle.cast::<DomNodeHandle>();
         let inner = h.doc.borrow();
         ExiPyResult::ok(str_to_val(inner.doc().node_name(h.node)))
-    }
+    })
 }
 
 unsafe extern "C" fn pi_target_set(
     handle: *mut c_void,
     val: *const ExiPyVal,
 ) -> ExiPyResult {
-    unsafe {
+    crate::python::ffi::guard(|| unsafe {
         let Some(s) = (*val).as_utf8() else {
             return ExiPyResult::err(
                 ExiPyErr::TypeError,
@@ -59,7 +59,7 @@ unsafe extern "C" fn pi_target_set(
             return dom_err_from_exi(e);
         }
         ExiPyResult::ok_none()
-    }
+    })
 }
 
 static METHODS: &[ExiPyMethodDef] = &[ExiPyMethodDef::SENTINEL];

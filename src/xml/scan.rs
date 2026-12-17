@@ -53,6 +53,7 @@ fn word(s: &[u8], i: usize) -> u64 {
 /// The index of the first byte in `set`, or `s.len()` on exhaustion.
 #[inline]
 pub(crate) fn find_any<const N: usize>(s: &[u8], set: [u8; N]) -> usize {
+    #[cfg_attr(not(target_arch = "x86_64"), allow(unused_mut))]
     let mut i = 0;
     #[cfg(target_arch = "x86_64")]
     {
@@ -98,9 +99,12 @@ fn find_any_portable<const N: usize>(s: &[u8], set: [u8; N]) -> usize {
 }
 
 /// How many bytes of `s` are `b`.
+#[cfg_attr(not(feature = "dom"), allow(dead_code))] // dom::parse counts
 #[inline]
 pub(crate) fn count(s: &[u8], b: u8) -> usize {
+    #[cfg_attr(not(target_arch = "x86_64"), allow(unused_mut))]
     let mut n = 0;
+    #[cfg_attr(not(target_arch = "x86_64"), allow(unused_mut))]
     let mut i = 0;
     #[cfg(target_arch = "x86_64")]
     {
@@ -120,6 +124,7 @@ pub(crate) fn count(s: &[u8], b: u8) -> usize {
 }
 
 /// The portable part of [`count`], from `i`.
+#[cfg_attr(not(feature = "dom"), allow(dead_code))] // dom::parse counts
 fn count_from(s: &[u8], mut i: usize, b: u8) -> usize {
     let mut n = 0;
     while i + 8 <= s.len() {
@@ -133,6 +138,7 @@ fn count_from(s: &[u8], mut i: usize, b: u8) -> usize {
 /// tab, LF and CR, or `0xEF`; `s.len()` when there is none.
 #[inline]
 pub(crate) fn first_forbidden(s: &[u8]) -> usize {
+    #[cfg_attr(not(target_arch = "x86_64"), allow(unused_mut))]
     let mut i = 0;
     #[cfg(target_arch = "x86_64")]
     {

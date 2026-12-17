@@ -212,6 +212,7 @@ use rustc_hash::FxBuildHasher;
 use crate::strings::{
     GlobalStrings, GlobalTable, Kind, LocalId, PrefixId, StrId, UriId, ValueId,
 };
+use crate::name::GlobalName;
 use crate::{Error, ErrorKind, Limits, NameId, Result};
 
 type Map<K, V> = HashMap<K, V, FxBuildHasher>;
@@ -792,13 +793,6 @@ impl<'a> SessionTables<'a> {
         let l = lid.map_or("", |id| g.locals().resolve(id));
         (uid, u, lid, l)
     }
-    #[cfg(feature = "xml")]
-    pub(crate) fn resolve_name(
-        &self,
-        id: NameId,
-    ) -> (Option<UriId>, &str, Option<LocalId>, &str) {
-        self.resolve_name_at(false, id)
-    }
     pub(crate) fn global_ref(&self) -> &GlobalStrings {
         self.initial.global
     }
@@ -1182,12 +1176,14 @@ fn find<K: Kind>(
 /// lookups are grouped by element, independent of attribute order.
 /// The EXI reader must allow duplicate literals and uses wire IDs
 /// directly.
-pub(crate) struct NameCache<const N: usize = 64>([(u64, NameId); N]);
+pub(crate) struct NameCache<const N: usize = 64>(
+    [(u64, Option<(NameId, GlobalName)>); N],
+);
 
 impl<const N: usize> NameCache<N> {
     pub(crate) fn new() -> Self {
         const { assert!(N >= 2 && N.is_power_of_two()) };
-        Self([(0, NameId { uri: 0, local: 0 }); N])
+        Self([(0, None); N])
     }
 
     #[inline]
@@ -1197,14 +1193,18 @@ impl<const N: usize> NameCache<N> {
         owner: Option<NameId>,
         uri: u32,
         local: &str,
-    ) -> Option<NameId> {
+    ) -> Option<(NameId, GlobalName)> {
         let bytes = local.as_bytes();
         // Zero padding is unambiguous for XML. Check longer names and
         // arbitrary writer input ending in NUL against the session.
         let key = if bytes.len() <= 8 && bytes.last() != Some(&0) {
-            let mut word = [0; 8];
-            word[..bytes.len()].copy_from_slice(bytes);
-            u64::from_le_bytes(word)
+            // A loop, not `copy_from_slice`: a variable-length copy
+            // becomes a call to `memcpy`.
+            let mut word = 0u64;
+            for (i, &b) in bytes.iter().enumerate() {
+                word |= u64::from(b) << (8 * i);
+            }
+            word
         } else {
             0
         };
@@ -1220,17 +1220,20 @@ impl<const N: usize> NameCache<N> {
             ^ (bytes.len() as u32).rotate_left(16);
         let slot =
             (hash.wrapping_mul(0x9e37_79b9) >> (32 - N.ilog2())) as usize;
-        let (cached, id) = self.0[slot];
-        if id.uri == uri
-            && cached == key
-            && (key != 0 || tables.local_str(uri, id.local) == Some(local))
-        {
-            return Some(id);
+        if let (cached, Some((id, global))) = self.0[slot] {
+            if id.uri == uri
+                && cached == key
+                && (key != 0 || tables.local_str(uri, id.local) == Some(local))
+            {
+                return Some((id, global));
+            }
         }
         let lid = tables.global_strings_local(local)?;
         let id = NameId { uri, local: tables.find_local(uri, lid)? };
-        self.0[slot] = (key, id);
-        Some(id)
+        let global =
+            GlobalName { uri: tables.uri_at(false, uri)?, local: lid };
+        self.0[slot] = (key, Some((id, global)));
+        Some((id, global))
     }
 }
 
@@ -1402,7 +1405,10 @@ mod tests {
             for (i, local) in names.iter().enumerate() {
                 let id = NameId { uri: 0, local: i as u32 };
                 for _ in 0..2 {
-                    assert_eq!(cache.find(&tables, None, 0, local), Some(id));
+                    let (got, g) =
+                        cache.find(&tables, None, 0, local).unwrap();
+                    assert_eq!(got, id);
+                    assert_eq!(global.locals().resolve(g.local), *local);
                 }
                 assert_eq!(cache.find(&tables, None, 1, local), None);
             }

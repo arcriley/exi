@@ -900,9 +900,11 @@ impl<'g> Document<'g> {
         use crate::grammar::GrammarSet;
         let set = GrammarSet::schemaless();
         let g = set.attach(strings)?;
-        b.doc.reserve_nodes((xml.len() / 32).min(8192));
+        b.doc.reserve_for_xml(xml);
         Self::xml_events(&g, xml, opts, |ev, meta| b.event_at(ev, meta))?;
-        b.finish()
+        let mut doc = b.finish()?;
+        doc.shrink_slots();
+        Ok(doc)
     }
 
     /// Parses XML with names seeded by an attached XSD or EXIG grammar.
@@ -928,9 +930,11 @@ impl<'g> Document<'g> {
     ) -> Result<Self> {
         let mut b =
             DocumentBuilder::new(g.strings()).ignore_blanks(opts.ignore_blanks);
-        b.doc.reserve_nodes((xml.len() / 32).min(8192));
+        b.doc.reserve_for_xml(xml);
         Self::xml_events(g, xml, opts, |ev, meta| b.event_at(ev, meta))?;
-        b.finish()
+        let mut doc = b.finish()?;
+        doc.shrink_slots();
+        Ok(doc)
     }
 
     /// Learns a grammar from the current tree, including edits.
@@ -978,9 +982,11 @@ impl<'g> Document<'g> {
         let g = set.attach(strings)?;
         let mut b = LearningDocumentBuilder::new(strings);
         b.tree.ignore_blanks = opts.ignore_blanks;
-        b.tree.doc.reserve_nodes((xml.len() / 32).min(8192));
+        b.tree.doc.reserve_for_xml(xml);
         Self::xml_events(&g, xml, opts, |ev, meta| b.event_at(ev, meta))?;
-        b.finish()
+        let (mut doc, set) = b.finish()?;
+        doc.shrink_slots();
+        Ok((doc, set))
     }
 
     #[cfg(feature = "xml")]

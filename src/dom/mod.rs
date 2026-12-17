@@ -602,6 +602,17 @@ impl<'g> Document<'g> {
         d.gens.reserve(additional);
     }
 
+    /// Reserves slots for the nodes of XML text. Each `<` begins a
+    /// node and is usually followed by text; each `=` is an attribute
+    /// and its text node. This slightly overestimates (1-10 % on the
+    /// benchmark documents), so the table never grows;
+    /// [`shrink_slots`](Self::shrink_slots) gives back the rest.
+    #[cfg(feature = "xml")]
+    pub(crate) fn reserve_for_xml(&mut self, xml: &[u8]) {
+        use crate::xml::scan::count;
+        self.reserve_nodes(2 * (count(xml, b'<') + count(xml, b'=')));
+    }
+
     /// Gives back slot capacity a parse reserved but did not use, when
     /// that is more than an eighth.
     #[cfg(feature = "xml")]

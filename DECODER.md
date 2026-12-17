@@ -15,10 +15,11 @@ Everything else in this file was written earlier.
    DEFLATE.** Measured. A faster inflater saved 0 to 7%. In wasm,
    `Reader::next` itself takes 46% of the time. Every event of a block
    waits in the queue as a 136-byte record.
-3. **The XML reader copies every input byte into a `String` before
-   parsing it.** The DOM parser reads the input where it lies. It builds
-   a whole tree in less time than the SAX path takes just to deliver
-   events. This supports the plan in `AGENTS.Refactor.md`.
+3. **libexi's DOM parser builds a whole tree in less time than its SAX
+   path takes just to deliver events.** Copying the input is not the
+   reason: removing the copy saved 0 to 3%. The time goes into name
+   numbering, start tags and event delivery.
+   See `AGENTS.Refactor.md`.
 4. **Decoding with a fixed coding helps wasm more than native.**
    Measured. It saved 8 to 11% in wasm but only 2 to 4% natively, and
    the wasm binary grew by 62 KB. That is a trade-off for Arc to make.
@@ -72,19 +73,40 @@ libxml2's.
 
 The surprising part is that **libexi's DOM is faster than libexi's
 SAX**, even though the DOM also builds a tree. They use two parsers.
-[`XmlReader::decode_input`](src/xml/reader.rs#L1623) copies the input
-into `self.text`, then parses the copy. For each non-ASCII character it
-does a UTF-8 decode, a range check and a `push`. Then every event goes
-through a `Step`. The [DOM parser](src/dom/parse.rs) reads the input
-slice in place. In the wasm profile of SAX on orders, `prepare` (which
-inlines `decode_input`) takes 18% of the time. `start_tag` takes 23%,
-and name lookups (`resolve_name_at`, `lookup_name_id`) take another 19%.
+The [DOM parser](src/dom/parse.rs) reads the input slice in place.
+`XmlReader` used to copy its input into `self.text` first.
+`XmlReader::from_slice` (`bf61edb`) now parses a whole UTF-8 document
+where it lies, but that saved only 0 to 2% for SAX and 3% for the DOM.
+The copy loop is cheap. In the wasm profile, `prepare` looked expensive
+only because it inlines `produce`, which does the parsing.
 
-For UTF-8 input, the reader could validate the input once and parse it
-where it lies. It would only copy for line-end normalization, entity
-text and UTF-16. That is plan 1 in `AGENTS.Refactor.md`. Once the
-reader is as fast as `dom/parse.rs`, the second parser can go. That is
-the larger simplification.
+Building the DOM from SAX events took 14.4 ms on orders, against 6.1 ms
+for the direct parser (SVG: 5.5 against 2.9). With less inlining, the
+wasm profile of that path splits as follows. Name numbering and
+resolution take about 22%, start tags about 21%, and the event state
+machine and delivery about 22%. The builder glue takes about 10%. Tree
+allocation takes about 14%, which the direct parser pays as well.
+Skipping name-string resolution alone saved at most 5% of SAX time
+natively. No single change closes the gap. Arc chose to keep the direct
+parser until SAX catches up (plan 2 in `AGENTS.Refactor.md`).
+
+Three changes since then, timed natively in alternating order with the
+harness `domsax` (scratchpad, not in the repo):
+
+| Change | SAX orders | SAX SVG | DOM via SAX, orders | DOM via SAX, SVG |
+|---|---:|---:|---:|---:|
+| Before | 8.41 | 3.52 | 14.57 | 5.39 |
+| `NameCache` key without `memcpy` | ±0 | −3% | ±0 | −1% |
+| Events carry the `GlobalName` from the cache, so `xname` skips the session tables | −7% | −6% | −4% | −5% |
+| The SAX DOM reserves nodes as the direct parser does | — | — | −9% | +2% |
+| After | 7.82 | 3.32 | 12.5 | 5.2 |
+
+The direct parser takes 6.3 and 2.95 ms, so the gap is now 2.0× on
+orders and 1.75× on SVG. A native profile, from a `SIGPROF` sampler
+symbolized with `llvm-symbolizer --inlining`, splits the rest as follows.
+The DOM builder takes 22%, start tags 18% and event delivery 17%. Libc
+takes 16%; leaf `memcpy` calls come mostly from `alloc_node` and
+`alloc_attr_and_text`, which both paths share. Names now take 10%.
 
 ### EXI: libexi against EXIficient
 
@@ -212,19 +234,16 @@ three times bit-packed decoding toward the cost of inflating.
   the global pool (`intern`, `find`, `xorshift32`, the `HashMap`).
   EXIficient keeps its value table within the stream. The global pool
   is a design decision, so this note only records what it costs.
-- `scan::count` and `count_from` are dead code unless `dom` is on. That
-  gives warnings in `cargo bench --bench sax --features std,xml`.
-- On wasm, `find_any`, `count` and `first_forbidden` warn
-  `unused_mut`. Their `let mut i = 0` only changes inside the `x86_64`
-  block.
+- The `scan.rs` dead-code and `unused_mut` warnings are fixed.
 
 ### Order of work
 
 1. E3: small, measured, and every `transcode` user gains. Done.
 2. The compact block queue: the largest remaining multiple, contained
    in `reader.rs` and `reader/blocks.rs`.
-3. The XML reader parses UTF-8 in place (`AGENTS.Refactor.md`, plan
-   1), then `dom/parse.rs` is deleted.
+3. Make SAX as fast as `dom/parse.rs`, then delete `dom/parse.rs`.
+   Parsing in place is done. Next come names, start tags and event
+   delivery.
 4. E4, or a browser build with one coding, once the browser features
    are chosen.
 5. Name resolution and value interning, after measuring again.

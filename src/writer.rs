@@ -1392,7 +1392,7 @@ impl<'g, S: Sink> Writer<'g, S> {
         if let Some(id) = id.or_else(|| {
             let owner =
                 if se { None } else { self.st.stack.last().map(|f| f.name) };
-            self.name_cache.find(&self.tables, owner, u?, local)
+            self.name_cache.find(&self.tables, owner, u?, local).map(|n| n.0)
         }) {
             let t = if se { Terminal::SE(id) } else { Terminal::AT(id) };
             if let Some(c) = table.matched(t) {

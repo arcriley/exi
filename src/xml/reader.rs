@@ -528,7 +528,7 @@ pub struct XmlReader<'g, const N: usize = 4096> {
     /// Scratch buffers reused across start tags.
     tag_buf: String,
     raw_attrs: Vec<AttrSpan>,
-    resolved_attrs: Vec<(NameId, Span, ValSpan)>,
+    resolved_attrs: Vec<(Ids, Span, ValSpan)>,
     ns_decls: Vec<(Span, Span)>,
     norm_open: Vec<String>,
     last_uri: u32,
@@ -1108,6 +1108,10 @@ fn lookup_uri_id(
     Ok(u)
 }
 
+/// A name's number in the session tables, which events report, and its
+/// global ids, which give its strings without going through the session.
+type Ids = (NameId, GlobalName);
+
 #[inline]
 fn lookup_name_id(
     tables: &mut SessionTables<'_>,
@@ -1115,15 +1119,22 @@ fn lookup_name_id(
     owner: Option<NameId>,
     uri: u32,
     local: &str,
-) -> Result<NameId> {
-    match cache.find(tables, owner, uri, local) {
-        Some(id) => Ok(id),
-        None => Ok(NameId { uri, local: tables.add_local(uri, local)? }),
+) -> Result<Ids> {
+    if let Some(ids) = cache.find(tables, owner, uri, local) {
+        return Ok(ids);
+    }
+    let id = NameId { uri, local: tables.add_local(uri, local)? };
+    match (tables.uri_at(false, uri), tables.local_at(false, uri, id.local)) {
+        (Some(uri), Some(local)) => Ok((id, GlobalName { uri, local })),
+        _ => Err(Error::new(
+            ErrorKind::Internal,
+            "a name just added is missing",
+        )),
     }
 }
 
 struct Open {
-    id: NameId,
+    id: Ids,
     prefix: Option<Box<str>>,
     ns_mark: usize,
 }
@@ -1133,8 +1144,8 @@ enum XEv {
     None,
     SD,
     ED,
-    SE(NameId, Span, bool),
-    EE(NameId, Span),
+    SE(Ids, Span, bool),
+    EE(Ids, Span),
     CH,
     Text(Span),
     CM(Span),
@@ -1148,7 +1159,7 @@ enum XEv {
 pub struct StartTag<'a> {
     name: Name<'a>,
     declarations: &'a [(Span, Span)],
-    attrs: &'a [(NameId, Span, ValSpan)],
+    attrs: &'a [(Ids, Span, ValSpan)],
     tables: &'a SessionTables<'a>,
     text: &'a str,
     scratch: &'a str,
@@ -1901,7 +1912,7 @@ impl<'g, const N: usize> XmlReader<'g, N> {
             EventMeta { depth, position: pos, flags: ValueFlags::empty() };
     }
 
-    fn finish_tag(&mut self, id: NameId, prefix: Span, empty: bool) {
+    fn finish_tag(&mut self, id: Ids, prefix: Span, empty: bool) {
         self.events += (1 + self.ns_decls.len() + self.resolved_attrs.len()
             - self.field) as u64;
         self.field = 0;
@@ -2615,12 +2626,12 @@ impl<'g, const N: usize> XmlReader<'g, N> {
             let aid = lookup_name_id(
                 &mut self.tables,
                 &mut self.name_cache,
-                Some(id),
+                Some(id.0),
                 au,
                 l,
             )
             .map_err(|e| e.at(pos))?;
-            let bit = 1u64 << (aid.local & 63);
+            let bit = 1u64 << (aid.0.local & 63);
             if seen & bit != 0
                 && self
                     .resolved_attrs
@@ -2664,8 +2675,7 @@ impl<'g, const N: usize> XmlReader<'g, N> {
         let open = self.stack.last().ok_or_else(|| {
             xml_err("an end tag with no element open").at(pos)
         })?;
-        let local =
-            self.tables.local_str(open.id.uri, open.id.local).unwrap_or("");
+        let local = self.tables.global_ref().locals().resolve(open.id.1.local);
         let (s, _) = self.peek();
         let spelling = &s[2..];
         let tail = match &open.prefix {
@@ -3097,16 +3107,14 @@ impl<'g, const N: usize> XmlReader<'g, N> {
 
 fn xname<'a>(
     t: &'a SessionTables<'_>,
-    id: NameId,
+    (id, global): Ids,
     prefix: &'a str,
 ) -> Name<'a> {
-    let (uid, u, lid, l) = t.resolve_name(id);
-    let n = Name::new(u, l);
+    let pool = t.global_ref();
+    let n = Name::new(
+        pool.uris().resolve(global.uri),
+        pool.locals().resolve(global.local),
+    );
     let n = if prefix.is_empty() { n } else { n.with_prefix(prefix) };
-    match (uid, lid) {
-        (Some(uri), Some(local)) => n
-            .with_ids(Some(id), Some(GlobalName { uri, local }))
-            .with_pool(t.global_ref()),
-        _ => n.with_ids(Some(id), None),
-    }
+    n.with_ids(Some(id), Some(global)).with_pool(pool)
 }

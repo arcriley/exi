@@ -135,13 +135,7 @@ pub(super) fn parse<'g>(
         input
     };
     let mut doc = Document::new(strings);
-    // Each `<` begins a node and is usually followed by text; each `=`
-    // is an attribute and its text node. This slightly overestimates
-    // (1-10 % on the benchmark documents), so the table never grows.
-    doc.reserve_nodes(
-        2 * (scan::count(s.as_bytes(), b'<')
-            + scan::count(s.as_bytes(), b'=')),
-    );
+    doc.reserve_for_xml(s.as_bytes());
     let no_uri = doc.intern_uri("").ok()?.index();
     let mut p = Parser {
         cur: Cur { s, i: 0 },

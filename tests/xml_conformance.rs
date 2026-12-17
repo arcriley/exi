@@ -440,11 +440,18 @@ fn split_markup_reads_as_whole() {
         "<r><?pi a?b ?? > ?><!-- - -> - - --><![CDATA[ ] ]] ]>]]]></r>",
         "<?xml version='1.0'?><!--é--><r><!--ü--><?π ü?></r>",
         "<!DOCTYPE r SYSTEM 'a>b' [<!--x-->]><r/>",
+        // A ] before markup is not the start of a ]]> after it.
+        "<r>]<v>]></v>]<!--c-->]>]]<?p?>></r>",
     ];
     let strings = GlobalStrings::new(GlobalConfig::new()).unwrap();
     let set = GrammarSet::schemaless();
     let g = set.attach(&strings).unwrap();
-    let cfg = || XmlConfig::new().report_comments(true).report_pis(true).report_doctype(true);
+    let cfg = || {
+        XmlConfig::new()
+            .report_comments(true)
+            .report_pis(true)
+            .report_doctype(true)
+    };
     for doc in docs {
         let read = |piece: usize| {
             let mut r = XmlReader::<64>::new(cfg(), &g);

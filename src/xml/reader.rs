@@ -2227,6 +2227,10 @@ impl<'g, const N: usize> XmlReader<'g, N> {
     }
 
     fn content_step(&mut self) -> Result<P> {
+        // Markup ends a run of ]: a ]]> must be one piece of text.
+        if self.peek().0.starts_with('<') {
+            self.brackets = 0;
+        }
         let (s, fin) = self.peek();
         let b0 = s.as_bytes()[0];
         if b0 == b'<' {

@@ -1473,6 +1473,9 @@ impl<const N: usize> EventSource for Reader<'_, N> {
     fn next(&mut self) -> Result<Step<'_>> {
         Reader::next(self)
     }
+    fn drain(&mut self, sink: &mut dyn EventSink) -> Result<Status> {
+        Reader::drain(self, sink)
+    }
 }
 
 impl<'g, const N: usize> Reader<'g, N> {

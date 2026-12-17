@@ -93,6 +93,42 @@ pub trait EventSource {
     /// # Ok::<(), exi::Error>(())
     /// ```
     fn next(&mut self) -> Result<Step<'_>>;
+
+    /// Passes events to `sink` until more input is needed or the end.
+    /// [`transcode`] calls it. The default calls [`next`](Self::next)
+    /// for each event. `Reader` overrides it with its batch loop, which
+    /// skips building a `Step` and its metadata for each event.
+    ///
+    /// ```
+    /// use exi::{Coding, EventSource, Options, OwnedEvent, Reader, ReaderConfig, Status};
+    /// # use exi::grammar::GrammarSet;
+    /// # use exi::strings::{GlobalConfig, GlobalStrings};
+    /// let pool = GlobalStrings::new(GlobalConfig::new())?;
+    /// let set = GrammarSet::schemaless();
+    /// let grammars = set.attach(&pool)?;
+    /// let options = Options::builder().coding(Coding::ByteAligned).build()?;
+    /// let mut reader: Reader = Reader::new(ReaderConfig::new(&grammars).options(options))?;
+    /// let mut events: Vec<OwnedEvent> = Vec::new();
+    /// reader.feed(b"\x80\x01\x02a");             // <a/> without its end
+    /// assert_eq!(EventSource::drain(&mut reader, &mut events)?, Status::NeedInput);
+    /// assert_eq!(events.len(), 2);               // SD SE
+    /// reader.feed(b"\x00");
+    /// reader.end_input();
+    /// assert_eq!(EventSource::drain(&mut reader, &mut events)?, Status::End);
+    /// assert_eq!(events.len(), 4);               // SD SE EE ED
+    /// # Ok::<(), exi::Error>(())
+    /// ```
+    fn drain(&mut self, sink: &mut dyn EventSink) -> Result<Status> {
+        loop {
+            // Borrow in place. Unwrapping first can copy the entire
+            // event twice.
+            match self.next()? {
+                Step::Event(ref ev, _) => sink.event(ev)?,
+                Step::NeedInput => return Ok(Status::NeedInput),
+                Step::End => return Ok(Status::End),
+            }
+        }
+    }
 }
 
 /// Anything that consumes events.
@@ -288,11 +324,17 @@ impl<S: EventSource + ?Sized> EventSource for &mut S {
     fn next(&mut self) -> Result<Step<'_>> {
         (**self).next()
     }
+    fn drain(&mut self, sink: &mut dyn EventSink) -> Result<Status> {
+        (**self).drain(sink)
+    }
 }
 
 impl<S: EventSource + ?Sized> EventSource for alloc::boxed::Box<S> {
     fn next(&mut self) -> Result<Step<'_>> {
         (**self).next()
+    }
+    fn drain(&mut self, sink: &mut dyn EventSink) -> Result<Status> {
+        (**self).drain(sink)
     }
 }
 
@@ -350,15 +392,7 @@ pub fn transcode<S: EventSource + ?Sized, K: EventSink + ?Sized>(
     src: &mut S,
     sink: &mut K,
 ) -> Result<Status> {
-    loop {
-        // Borrow in place. Unwrapping first can copy the entire event twice.
-        match src.next() {
-            Ok(Step::Event(ref ev, _)) => sink.event(ev)?,
-            Ok(Step::NeedInput) => return Ok(Status::NeedInput),
-            Ok(Step::End) => return Ok(Status::End),
-            Err(e) => return Err(e),
-        }
-    }
+    src.drain(&mut &mut *sink)
 }
 
 /// Collects events: every event, owned, in order.

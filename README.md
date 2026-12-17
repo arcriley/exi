@@ -35,11 +35,14 @@ target/release/exi encode logo.svg -o logo.exi
 target/release/exi decode logo.exi
 target/release/exi compile schema.xsd -o schema.exig
 target/release/exi encode -s schema.exig data.xml -o data.exi
+target/release/exi learn data.xml -d xsd -o learned.exig
 target/release/exi encode --html --xhtml5 page.html -o page.exi
 ```
 
 `exi help` lists every command. A command that needs a feature the build lacks says
-which one.
+which one. `exi learn` (feature `dom`) writes the learned XSD documents and their
+`.exig`; it replaced `exi infer`, and `exi::dom::learn::Learner` replaced the `infer`
+feature. Learning reads document trees, so there is no longer a streaming learner.
 
 ## Python
 
@@ -129,7 +132,7 @@ cargo rustc --release --lib --features capi -- --crate-type cdylib
 On Linux this produces `target/release/libexi.so`. `include/exi.h` declares the
 reader, writer and grammar API. `include/exi_dom.h` declares the document tree,
 and `include/exi_libxml_compat.h` maps libxml2's tree API onto it. The C ABI is
-at version 0.12 and is not frozen.
+at version 0.13 and is not frozen.
 
 ## Building and testing
 

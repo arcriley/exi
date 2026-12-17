@@ -13,14 +13,17 @@
 //! representation each simple type gets (the table in `exi::xsd`).
 #![cfg(feature = "xsd")]
 
+#[cfg(feature = "exig")]
 use exi::grammar::exig::exig_grammars;
 use exi::grammar::{GrammarSet, Grammars};
 use exi::strings::{GlobalConfig, GlobalStrings};
-use exi::xml::{XmlConfig, XmlReader, XmlWriter, XmlWriterConfig};
+use exi::xml::{XmlConfig, XmlReader};
+#[cfg(feature = "exig")]
+use exi::xml::{XmlWriter, XmlWriterConfig};
 use exi::xsd::XsdCompiler;
 use exi::xsd::regex::char_set;
 use exi::{
-    Coding, ErrorKind, Options, OwnedEvent, Reader, ReaderConfig, Status, Step, Writer,
+    Coding, ErrorKind, EventSource, Options, OwnedEvent, Reader, ReaderConfig, Status, Step, Writer,
     WriterConfig,
 };
 
@@ -55,6 +58,7 @@ fn fits(set: &GrammarSet, xml: &str) -> bool {
     }
 }
 
+#[cfg(feature = "exig")]
 /// The grammars in the XML form of `.exig`, as `exi exig` prints it.
 fn exig_text(set: &GrammarSet) -> String {
     let exig = set.to_exig().unwrap();
@@ -69,6 +73,7 @@ fn exig_text(set: &GrammarSet) -> String {
     String::from_utf8(w.into_sink()).unwrap()
 }
 
+#[cfg(feature = "exig")]
 /// That text read back without a schema, so every value is a string.
 fn exig_xml(set: &GrammarSet) -> Vec<exi::OwnedEvent> {
     let s = GlobalStrings::new(GlobalConfig::new()).unwrap();
@@ -93,6 +98,7 @@ fn exig_xml(set: &GrammarSet) -> Vec<exi::OwnedEvent> {
     }
 }
 
+#[cfg(feature = "exig")]
 /// A string value's text.
 fn text(v: &exi::OwnedValue) -> String {
     match v {
@@ -101,6 +107,7 @@ fn text(v: &exi::OwnedValue) -> String {
     }
 }
 
+#[cfg(feature = "exig")]
 /// The representation of the named simple type `local` in the schema's one target
 /// namespace, as its element name in the `.exig` XML form (`boundedInteger`, `string`…).
 fn rep(set: &GrammarSet, local: &str) -> String {
@@ -168,6 +175,7 @@ fn rep(set: &GrammarSet, local: &str) -> String {
     panic!("no type {local}")
 }
 
+#[cfg(feature = "exig")]
 #[test]
 fn integer_and_boolean_representations() {
     let restrict = |name: &str, base: &str, facets: &str| {
@@ -381,6 +389,7 @@ fn content_models() {
     assert!(fits(&set, &t(r#"holder NS><head>a</head><mid>b</mid><leaf>c</leaf></holder>"#)));
 }
 
+#[cfg(feature = "exig")]
 /// The XML form `exi exig` prints, written as text: a quick look at a compiled schema.
 #[test]
 fn compiled_schemas_have_an_xml_form() {
@@ -477,6 +486,7 @@ fn element_and_attribute_forms() {
     assert!(qualified.name_id("urn:f", "a").is_some());
 }
 
+#[cfg(feature = "exig")]
 #[test]
 fn enumerations_on_special_bases() {
     let set = GrammarSet::from_xsd(&schema(
@@ -503,6 +513,7 @@ fn enumerations_on_special_bases() {
     }
 }
 
+#[cfg(feature = "exig")]
 /// An enumeration restricted again has only its own values.
 #[test]
 fn enumeration_restricted_again() {
@@ -523,6 +534,7 @@ fn enumeration_restricted_again() {
     assert!(!fits(&set, r#"<t:b xmlns:t="urn:t">y</t:b>"#));
 }
 
+#[cfg(feature = "exig")]
 /// A pattern that allows few characters gives the string a restricted character set.
 #[test]
 fn patterns_give_restricted_character_sets() {
@@ -606,6 +618,7 @@ fn all_with_group_and_wildcard() {
     assert!(fits(&set, "<r><b>2</b><c>3</c></r>"));
 }
 
+#[cfg(feature = "exig")]
 #[test]
 fn recursive_type_survives_compiled_grammar_reload() {
     let source = schema(
@@ -663,37 +676,60 @@ fn decode(g: &Grammars<'_>, exi: &[u8]) -> Vec<String> {
     let mut r: Reader = Reader::new(ReaderConfig::new(g)).unwrap();
     r.feed(exi);
     r.end_input();
+    essence(&mut r)
+}
+
+/// What a strict stream keeps of a document, as `decode` writes it:
+/// names with their namespace, attributes sorted, and text that is not
+/// blank, trimmed.
+fn essence(src: &mut impl EventSource) -> Vec<String> {
     let mut out = Vec::new();
+    let mut attrs: Vec<String> = Vec::new();
     let mut buf = vec![0u8; 4096];
     loop {
-        match r.next().unwrap() {
-            Step::Event(e, _) => match e.to_owned() {
-                OwnedEvent::StartElement(n) => {
-                    out.push(format!("<{}", n.as_name().local_name()))
-                }
-                OwnedEvent::Attribute(n, v) => out.push(format!(
-                    "@{}={}",
-                    n.as_name().local_name(),
-                    v.as_value().write_lexical(&mut buf).unwrap()
-                )),
-                OwnedEvent::Characters(v) => {
-                    let t = v
-                        .as_value()
-                        .write_lexical(&mut buf)
-                        .unwrap()
-                        .trim()
-                        .to_string();
-                    if !t.is_empty() {
-                        out.push(t);
-                    }
-                }
-                OwnedEvent::EndElement(_) => out.push(">".into()),
-                _ => {}
-            },
-            Step::End => return out,
+        let e = match src.next().unwrap() {
+            Step::Event(e, _) => e.to_owned(),
+            Step::End => break,
             Step::NeedInput => panic!("all input given"),
+        };
+        if !matches!(e, OwnedEvent::Attribute(..)) {
+            attrs.sort();
+            out.append(&mut attrs);
+        }
+        match e {
+            OwnedEvent::StartElement(n) => {
+                let n = n.as_name();
+                out.push(format!("<{{{}}}{}", n.uri(), n.local_name()))
+            }
+            OwnedEvent::Attribute(n, v) => {
+                let n = n.as_name();
+                attrs.push(format!(
+                    "@{{{}}}{}={}",
+                    n.uri(),
+                    n.local_name(),
+                    v.as_value().write_lexical(&mut buf).unwrap()
+                ))
+            }
+            OwnedEvent::Characters(v) => {
+                let t = v.as_value().write_lexical(&mut buf).unwrap().trim();
+                if !t.is_empty() {
+                    out.push(t.to_string());
+                }
+            }
+            OwnedEvent::EndElement(_) => out.push(">".into()),
+            _ => {}
         }
     }
+    out
+}
+
+/// The elements, attributes and text of XML text, as `decode` writes
+/// them.
+fn xml_essence(g: &Grammars<'_>, xml: &str) -> Vec<String> {
+    let mut x: XmlReader = XmlReader::new(XmlConfig::new(), g);
+    x.feed(xml.as_bytes());
+    x.end_input();
+    essence(&mut x)
 }
 
 /// Checks each document against the schema: `true` ones must encode
@@ -704,7 +740,9 @@ fn check(set: &GrammarSet, cases: &[(&str, bool)]) {
     let g = set.attach(&strings).unwrap();
     for &(xml, ok) in cases {
         match (encode(&g, xml), ok) {
-            (Ok(exi), true) => assert!(!decode(&g, &exi).is_empty(), "{xml}"),
+            (Ok(exi), true) => {
+                assert_eq!(decode(&g, &exi), xml_essence(&g, xml), "{xml}")
+            }
             (Err(e), false) => assert!(
                 matches!(
                     e.kind(),
@@ -722,6 +760,7 @@ fn check(set: &GrammarSet, cases: &[(&str, bool)]) {
     }
 }
 
+#[cfg(feature = "exig")]
 /// The simple type representations of a set, as `.exig` XML elements,
 /// in order. Types a schema declares come after the built-in ones.
 fn reps(set: &GrammarSet) -> Vec<String> {
@@ -768,6 +807,7 @@ fn reps(set: &GrammarSet) -> Vec<String> {
     out
 }
 
+#[cfg(feature = "exig")]
 /// The representation of the one simple type the schema declares, which
 /// `.exig` lists last. With several declared types the order is not the
 /// declaration order: use [`reps`].
@@ -1075,6 +1115,7 @@ fn mixed_content() {
     );
 }
 
+#[cfg(feature = "exig")]
 fn int_rep(facets: &str) -> String {
     last_rep(
         "",
@@ -1084,6 +1125,7 @@ fn int_rep(facets: &str) -> String {
     )
 }
 
+#[cfg(feature = "exig")]
 #[test]
 fn integers_of_4096_values_or_fewer_are_n_bit() {
     let range = |lo: &str, hi: &str| {
@@ -1119,6 +1161,7 @@ fn integers_of_4096_values_or_fewer_are_n_bit() {
     assert_eq!(int_rep(r#"<xs:maxInclusive value="5"/>"#), "<integer/>");
 }
 
+#[cfg(feature = "exig")]
 #[test]
 fn boolean_with_a_pattern_has_two_bits() {
     let pattern = last_rep(
@@ -1133,6 +1176,7 @@ fn boolean_with_a_pattern_has_two_bits() {
     assert_eq!(plain, "<boolean/>");
 }
 
+#[cfg(feature = "exig")]
 #[test]
 fn enumeration_restricted_again_keeps_its_values() {
     let set = compile(

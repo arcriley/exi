@@ -1,5 +1,234 @@
 # Simplifying the EXI decoder
 
+## Review at `f2c2a86`, with wasm in mind
+
+This section reviews where decoding time goes now, natively and in
+wasm, and which changes would buy the most speed for the least code.
+Everything else in this file was written earlier.
+
+### Summary
+
+1. **Route `transcode` through `drain`.** Measured. Every caller of
+   `transcode` becomes 25 to 33% faster, in wasm too. It takes 16 more
+   lines. Applied after this review.
+2. **Compressed decoding is slow because of the event queue, not
+   DEFLATE.** Measured. A faster inflater saved 0 to 7%. In wasm,
+   `Reader::next` itself takes 46% of the time. Every event of a block
+   waits in the queue as a 136-byte record.
+3. **The XML reader copies every input byte into a `String` before
+   parsing it.** The DOM parser reads the input where it lies. It builds
+   a whole tree in less time than the SAX path takes just to deliver
+   events. This supports the plan in `AGENTS.Refactor.md`.
+4. **Decoding with a fixed coding helps wasm more than native.**
+   Measured. It saved 8 to 11% in wasm but only 2 to 4% natively, and
+   the wasm binary grew by 62 KB. That is a trade-off for Arc to make.
+5. **Don't write a wasm SIMD scanner.** Measured. Building with
+   `simd128` changed nothing. Byte scanning is not the bottleneck. The
+   time goes into the work done for each event.
+
+### How this was measured
+
+- Host: Ryzen 5 5500U, pinned to logical CPU 3 with `taskset`, governor
+  `powersave`, rustc 1.102.0-nightly, release profile.
+- Wasm: `wasm32-unknown-emscripten` (emcc 7.0.1), run under Node
+  26.12.1 on the same pinned CPU. The repo's own benches run unchanged
+  under Node, so the native and wasm numbers come from the same harness.
+  Build them like this:
+
+  ```sh
+  source ~/work/emsdk/emsdk_env.sh
+  export CARGO_TARGET_WASM32_UNKNOWN_EMSCRIPTEN_RUSTFLAGS="-C link-arg=-sALLOW_MEMORY_GROWTH=1 -C link-arg=-sNODERAWFS=1"
+  CARGO_TARGET_DIR=target/wasm-bench cargo +nightly bench --no-run \
+      --target wasm32-unknown-emscripten --bench throughput --features infer
+  node target/wasm-bench/.../throughput-*.js decode orders
+  ```
+
+  Without `ALLOW_MEMORY_GROWTH` the bench stops with `unreachable`.
+  With `NODERAWFS` the wasm run writes the real `target/bench/*.csv` and
+  overwrites the native results.
+- Profiles: `perf` is not allowed on this host (`perf_event_paranoid`
+  is 2). Instead, wasm built with `-C link-arg=--profiling-funcs` and
+  run with `node --cpu-prof` gives a sampling profile with Rust function
+  names. Counting only the samples below `drain` leaves out setup.
+- Comparisons ran in alternating order (A B B A) on the same CPU. The
+  times are the bench's own medians. Results, logs, profiles and patches
+  are in `target/claude-bench/` (ignored by Git).
+
+### XML text: events and trees
+
+Medians in milliseconds, 1 MiB inputs. "SAX" counts elements,
+attributes and text bytes (`benches/sax.rs`). "DOM" builds and frees
+a tree (`benches/xml.rs`, shared pool). expat and libxml2 are not built
+for wasm.
+
+| Input | libexi SAX | expat | libxml2 SAX | libexi DOM | libxml2 DOM | libexi SAX, wasm | libexi DOM, wasm |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Orders | 9.56 | 10.39 | 7.06 | 6.35 | 25.88 | 13.02 | 8.99 |
+| SVG | 4.04 | 6.19 | 4.49 | 3.47 | 11.82 | 5.80 | 4.40 |
+
+libexi's SAX path beats expat on both inputs. It beats libxml2 on SVG
+and is 35% slower on orders. libexi's DOM is 3.4 to 4 times faster than
+libxml2's.
+
+The surprising part is that **libexi's DOM is faster than libexi's
+SAX**, even though the DOM also builds a tree. They use two parsers.
+[`XmlReader::decode_input`](src/xml/reader.rs#L1623) copies the input
+into `self.text`, then parses the copy. For each non-ASCII character it
+does a UTF-8 decode, a range check and a `push`. Then every event goes
+through a `Step`. The [DOM parser](src/dom/parse.rs) reads the input
+slice in place. In the wasm profile of SAX on orders, `prepare` (which
+inlines `decode_input`) takes 18% of the time. `start_tag` takes 23%,
+and name lookups (`resolve_name_at`, `lookup_name_id`) take another 19%.
+
+For UTF-8 input, the reader could validate the input once and parse it
+where it lies. It would only copy for line-end normalization, entity
+text and UTF-16. That is plan 1 in `AGENTS.Refactor.md`. Once the
+reader is as fast as `dom/parse.rs`, the second parser can go. That is
+the larger simplification.
+
+### EXI: libexi against EXIficient
+
+The same EXI streams and options. Each timed run creates a reader and
+counts events in memory (`throughput -- --exificient`). EXIficient
+1.0.7 runs on Java 27 after warm-up. There is no EXIficient for wasm.
+The wasm column is the `decode-all` case of `throughput`, which also
+reads the options document.
+
+| Stream | Events | libexi | EXIficient | libexi, wasm |
+|---|---:|---:|---:|---:|
+| Orders, schema-less, byte | 138,449 | 13.34 | 8.85 | 19.30 |
+| Orders, schema-less, bit | 138,449 | 15.04 | 8.62 | 22.03 |
+| Orders, strict, byte | 107,604 | 8.26 | 6.77 | 11.15 |
+| Orders, strict, bit | 107,604 | 8.97 | 6.85 | 12.12 |
+| SVG, schema-less, byte | 46,687 | 5.70 | 10.33 | 7.86 |
+| SVG, schema-less, bit | 46,687 | 7.15 | 11.89 | 10.10 |
+| SVG, strict, byte | 38,234 | 4.55 | 9.17 | 5.93 |
+| SVG, strict, bit | 38,234 | 5.39 | 10.94 | 7.88 |
+
+These agree with the earlier table below. libexi decodes SVG about
+twice as fast as EXIficient. It is 1.2 to 1.75 times slower on orders,
+which has many short repeated values. Per event, schema-less orders
+costs libexi 96 ns natively and 139 ns in wasm. EXIficient needs 64 ns,
+and parsing the XML text with libexi takes 69 ns per event. **Decoding
+EXI is still slower than parsing the same document as XML text**, on
+both targets. EXI's smaller input does not make up for the work it does
+on each event.
+
+### What wasm costs
+
+| Path | Native | Wasm | Wasm / native |
+|---|---:|---:|---:|
+| XML SAX, orders | 9.56 | 13.02 | 1.36 |
+| XML DOM, orders | 6.35 | 8.99 | 1.42 |
+| EXI `decode-all`, orders, byte | 14.06 | 19.30 | 1.37 |
+| EXI `decode-all`, orders, bit | 15.13 | 22.03 | 1.46 |
+| EXI pull (`transcode`), orders, byte | 18.94 | 28.95 | 1.53 |
+
+The pull path pays the most. Each `next()` returns a 200-byte
+`Result<Step>`, and an `Event` alone is 160 bytes. Bit-packed decoding
+pays more than byte-aligned, because wasm does not inline the
+`BodyDecoder` dispatch as well.
+
+In the wasm profile of `decode-all` on schema-less bit-packed orders,
+`engine::decode` takes 23% of the samples. `BitDecoder::nbit` takes
+10%, and `read_uint`, `read_hit`, `read_value`, `read_chars` and the
+value table take about 22% together. `Session::event` and
+`resolve_name_at` take 15%. Building names costs time on every event,
+in the EXI reader and the XML reader alike.
+
+### Experiments
+
+Each one was measured against the commit before it, in alternating
+order. The patches are in `target/claude-bench/`.
+
+| # | Change | Native | Wasm | Cost |
+|---|---|---|---|---|
+| E1 | Build wasm with `-C target-feature=+simd128` | — | no change in SAX or EXI decoding | none |
+| E2 | flate2 `zlib-rs` in place of `miniz_oxide` | SVG compressed −5 to −7%, orders unchanged | not run | one more dependency |
+| E3 | `transcode` calls a new provided `EventSource::drain` | orders pull 18.3 → 13.5 ms (byte), 19.8 → 15.4 (bit), strict 12.4 → 8.4; decode-to-xml 33.2 → 28.0 | orders pull 29.0 → 19.2 ms | +16 lines |
+| E4 | `drain` decodes with a concrete `BitDecoder` or `ByteDecoder` | −2 to −4% bit, −1 to −2% byte | −9 to −11% schema-less, −4 to −8% strict | +28 lines, +62 KB wasm (+3.8%) |
+
+With E3 and E4 applied, `cargo test --all-features --no-fail-fast`
+gave 1263 passed and 1 ignored. The two `tests/wasm.rs` cases failed
+only because the experiment ran from a worktree under `target/`, and
+their `[patch]` points at the main checkout.
+
+**E3** adds one provided method to `EventSource`:
+`fn drain(&mut self, sink: &mut dyn EventSink) -> Result<Status>`. Its
+default loops over `next()`. `Reader` overrides it with its inherent
+`drain`, and the `&mut S` and `Box<S>` impls forward it. `transcode`
+then becomes `src.drain(&mut &mut *sink)`. The one virtual call per
+event costs less than what it saves: E3 pull times match `decode_all`.
+That speeds up everything built on `transcode`: EXI to XML, the Python
+bindings and the CLI's XML path. `Document::read` uses each event's
+`EventMeta`, so it still calls `next()`. A `drain` that also passes
+metadata would cover it as well.
+
+**E4** moves the `drain` loop into a generic function and calls it once
+per refill, with the decoder type known. Natively, LLVM already
+predicts the `BodyDecoder` match well. In wasm it does not, and the
+gain is real. A browser build with one coding gets the same gain for
+free, because then `BodyDecoder` has one variant. For example,
+`bit-packed` off makes byte alignment the only coding. Decide E4
+together with the choice of codings for the browser build.
+
+### Compressed and pre-compressed streams
+
+In a block, the structure comes before the values (EXI 9.3). So the
+reader keeps every event in `queue` until the block's values have been
+read. The default `blockSize` is 1,000,000 values, so for these inputs
+the queue holds the whole document. Each entry is `(Out, EventMeta)`:
+96 + 40 = 136 bytes, according to `-Zprint-type-sizes`. Then
+[`step`](src/reader.rs#L1972) pops each entry and moves it into
+`self.out`, which drops the previous one.
+
+The profile below `drain` for compressed orders in wasm:
+
+| Function | Samples |
+|---|---:|
+| `Reader::next` (inlines `step`, `enqueue`, `retain_event`) | 45.8% |
+| `engine::decode` | 8.5% |
+| `memcpy` | 5.3% |
+| inflate (`miniz_oxide` + `inflate_stream`) | 3.6% |
+
+Inflating takes about 2 ms of the 42 ms. The rest is the queue.
+Proposal, not yet measured: keep the queue as compact records, such as a
+terminal, a `NameId`, a prefix and an index into a value array (about
+16 bytes). Compute `EventMeta` when an event is released instead of
+storing it. Keep `CM`, `PI`, `DT` and `ER` strings in a side buffer, as
+`str_buf` already does for literals. This keeps the design and changes
+only what it stores. Compressed decoding should then fall from about
+three times bit-packed decoding toward the cost of inflating.
+
+### Smaller items
+
+- `Session::event` and `name()` resolve each event's names on every
+  event. A name goes from the session number, to the global id, to the
+  entry, to the chunk bytes. In wasm every one of those steps is a
+  bounds check. A small cache keyed by `NameId` holding the resolved
+  `Name` could help both readers. Not measured. Look at it after 2
+  and 3.
+- Schema-less orders spends about 6% interning repeated values into
+  the global pool (`intern`, `find`, `xorshift32`, the `HashMap`).
+  EXIficient keeps its value table within the stream. The global pool
+  is a design decision, so this note only records what it costs.
+- `scan::count` and `count_from` are dead code unless `dom` is on. That
+  gives warnings in `cargo bench --bench sax --features std,xml`.
+- On wasm, `find_any`, `count` and `first_forbidden` warn
+  `unused_mut`. Their `let mut i = 0` only changes inside the `x86_64`
+  block.
+
+### Order of work
+
+1. E3: small, measured, and every `transcode` user gains. Done.
+2. The compact block queue: the largest remaining multiple, contained
+   in `reader.rs` and `reader/blocks.rs`.
+3. The XML reader parses UTF-8 in place (`AGENTS.Refactor.md`, plan
+   1), then `dom/parse.rs` is deleted.
+4. E4, or a browser build with one coding, once the browser features
+   are chosen.
+5. Name resolution and value interning, after measuring again.
+
 ## Implementation results
 
 The reader now delivers ordinary events from [decoded fields](src/reader.rs#L635).

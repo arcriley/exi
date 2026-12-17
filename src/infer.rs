@@ -314,14 +314,19 @@ impl Values {
     fn add(&mut self, v: &str, max_enum: usize) {
         let first = self.count == 0;
         self.count += 1;
+        // Test only the types no earlier value ruled out.
+        let open = self.fits;
         let mut fits = 0;
-        if matches!(
-            v.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\r')),
-            "true" | "false"
-        ) {
+        if open & BOOL != 0
+            && matches!(
+                v.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\r')),
+                "true" | "false"
+            )
+        {
             fits |= BOOL;
         }
-        match lexical::parse_int(v) {
+        let int = if open & INT != 0 { lexical::parse_int(v) } else { None };
+        match int {
             Some(Ok(i)) => {
                 fits |= INT;
                 self.negative |= i < 0;
@@ -341,10 +346,10 @@ impl Values {
             }
             None => {}
         }
-        if lexical::parse_decimal(v).is_some() {
+        if open & DECIMAL != 0 && lexical::parse_decimal(v).is_some() {
             fits |= DECIMAL;
         }
-        if lexical::parse_float(v).is_some() {
+        if open & DOUBLE != 0 && lexical::parse_float(v).is_some() {
             fits |= DOUBLE;
         }
         for (bit, kind) in [
@@ -352,7 +357,7 @@ impl Values {
             (DATE, DateTimeKind::Date),
             (TIME, DateTimeKind::Time),
         ] {
-            if lexical::parse_datetime(v, kind).is_some() {
+            if open & bit != 0 && lexical::parse_datetime(v, kind).is_some() {
                 fits |= bit;
             }
         }

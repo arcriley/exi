@@ -108,6 +108,24 @@ The DOM builder takes 22%, start tags 18% and event delivery 17%. Libc
 takes 16%; leaf `memcpy` calls come mostly from `alloc_node` and
 `alloc_attr_and_text`, which both paths share. Names now take 10%.
 
+Tried after that and left out, because neither changed the time by more
+than run-to-run noise (1–2%):
+
+- Handing the DOM builder each start tag whole, instead of one event per
+  attribute and declaration. The builder's per-event dispatch is cheap;
+  delivery costs on the reader's side, in building names and events.
+- Boxing `Error`. It is 56 bytes, so every `Result` returns through
+  memory, but returning through registers saved nothing.
+
+What separates the two parsers is their shape. Orders has 138,449
+events (27,120 start tags). Without delivering events, the reader takes
+6.1 ms, about 44 ns an event, and the direct parser about 3.4 ms. The
+reader can stop at any byte and resume when more input arrives, so it
+keeps its state in the reader and passes each token through `prepare`,
+`produce` and a pending event. The direct parser reads a whole document
+in one loop with its state in local variables. Small changes to the
+reader will not close a gap of that kind.
+
 ### EXI: libexi against EXIficient
 
 The same EXI streams and options. Each timed run creates a reader and

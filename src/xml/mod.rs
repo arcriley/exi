@@ -22,6 +22,8 @@ pub(crate) mod chars;
 pub(crate) mod scan;
 pub mod reader;
 pub mod writer;
+#[cfg(feature = "dom")]
+pub(crate) mod whole;
 
 pub use reader::{EntityPolicy, StartTag, XmlConfig, XmlReader};
 pub use writer::{PrefixPolicy, XmlWriter, XmlWriterConfig};

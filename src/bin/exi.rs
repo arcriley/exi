@@ -15,7 +15,7 @@
 //! the feature to build with.
 //!
 //! ```text
-//! cargo build --release --features infer    # everything: xml, xsd, infer
+//! cargo build --release --features xsd,dom   # everything: xml, xsd, dom
 //! exi help
 //! ```
 
@@ -42,8 +42,8 @@ usage:
   exi decode [options] [IN.exi] [-o OUT.xml]     EXI to XML text
   exi info IN.exi                                the header: options and schema
   exi compile MAIN.xsd [MORE.xsd ...] -o OUT.exig    XSD to grammars      (feature xsd)
-  exi infer [--exact] [--max-enum N] [-d DIR] [-o OUT.exig] DOC.xml ...
-                                                 learn a schema from examples (feature infer)
+  exi learn [--exact] [--max-enum N] [-d DIR] [-o OUT.exig] DOC.xml ...
+                                                 learn a schema from examples (feature dom)
   exi exig IN.exig [-o OUT.xml]                  an .exig file as XML text
   exi xhtml PAGE.html [-o OUT.xhtml]             an HTML page as XHTML      (feature html5ever)
   exi xhtml5 report|suggest [--top N] PAGE.html ... [-o OUT]
@@ -119,7 +119,7 @@ fn run(args: &[String]) -> Res<()> {
         "decode" => decode(&a),
         "info" => info(&a),
         "compile" => compile(&a),
-        "infer" => infer(&a),
+        "learn" => learn(&a),
         "exig" => exig_xml(&a),
         "xhtml" => xhtml(&a),
         "xhtml5" => xhtml5(&a),
@@ -664,7 +664,7 @@ fn info(a: &Args) -> Res<()> {
     Ok(())
 }
 
-// ----- schemas: compile, infer, exig, digest -----
+// ----- schemas: compile, learn, exig, digest -----
 
 #[cfg(feature = "xsd")]
 fn compile(a: &Args) -> Res<()> {
@@ -701,14 +701,14 @@ fn write_exig(set: &GrammarSet, out: &str) -> Res<()> {
     Ok(())
 }
 
-#[cfg(feature = "infer")]
-fn infer(a: &Args) -> Res<()> {
-    use exi::infer::{Fit, SchemaInference};
+#[cfg(feature = "dom")]
+fn learn(a: &Args) -> Res<()> {
+    use exi::dom::learn::{Fit, Learner};
     use std::path::Path;
     if a.files.is_empty() {
         return Err("give one or more example documents".into());
     }
-    let mut learn = SchemaInference::new().fit(if a.exact {
+    let mut learn = Learner::new().fit(if a.exact {
         Fit::Exact
     } else {
         Fit::General
@@ -723,7 +723,7 @@ fn infer(a: &Args) -> Res<()> {
         } else {
             b = std::fs::read(f).map_err(|e| format!("{f}: {e}"))?;
         }
-        learn.document(&b).map_err(|e| format!("{f}: {e}"))?;
+        learn.xml(&b).map_err(|e| format!("{f}: {e}"))?;
     }
     let docs = learn.schemas();
     if let Some(dir) = &a.dir {
@@ -749,9 +749,9 @@ fn infer(a: &Args) -> Res<()> {
     Ok(())
 }
 
-#[cfg(not(feature = "infer"))]
-fn infer(_: &Args) -> Res<()> {
-    Err(needs("infer", "exi infer"))
+#[cfg(not(feature = "dom"))]
+fn learn(_: &Args) -> Res<()> {
+    Err(needs("dom", "exi learn"))
 }
 
 fn exig_xml(a: &Args) -> Res<()> {
@@ -788,11 +788,6 @@ fn features() {
         ),
         ("xsd", cfg!(feature = "xsd"), "XSD compiler: compile, -s FILE.xsd"),
         (
-            "infer",
-            cfg!(feature = "infer"),
-            "schemas learned from examples: infer",
-        ),
-        (
             "bit-packed",
             cfg!(feature = "bit-packed"),
             "bit-packed bodies: --coding bit",
@@ -805,7 +800,7 @@ fn features() {
         (
             "dom",
             cfg!(feature = "dom"),
-            "layer 2, the document tree (libxml2's tree API)",
+            "layer 2, the document tree (libxml2's tree API); learn",
         ),
         ("html", cfg!(feature = "html"), "HTML out: decode --html"),
         (

@@ -11,9 +11,9 @@
 //! Sizes and times of EXI codings, alone and under LZ4 and zstd, against XML and HTML text
 //! under the same compressors.
 //!
-//!     cargo bench --bench codecs --features infer,xhtml5,html5ever
-//!     cargo bench --bench codecs --features infer,xhtml5,html5ever -- --quick
-//!     cargo bench --bench codecs --features infer,xhtml5,html5ever -- stanzas
+//!     cargo bench --bench codecs --features dom,xhtml5,html5ever
+//!     cargo bench --bench codecs --features dom,xhtml5,html5ever -- --quick
+//!     cargo bench --bench codecs --features dom,xhtml5,html5ever -- stanzas
 //!
 //! Writes, under `target/bench/`:
 //!
@@ -64,7 +64,7 @@ use std::time::{Duration, Instant};
 use common::Stats;
 
 use exi::grammar::{GrammarSet, Grammars};
-use exi::infer::{Fit, SchemaInference};
+use exi::dom::learn::{Fit, Learner};
 use exi::strings::{GlobalConfig, GlobalStrings};
 use exi::xml::{XmlConfig, XmlReader, XmlWriter, XmlWriterConfig};
 use exi::{
@@ -710,9 +710,9 @@ fn main() {
             continue;
         };
         // A schema learned from the training session.
-        let mut learn = SchemaInference::new().fit(Fit::General);
+        let mut learn = Learner::new().fit(Fit::General);
         for (t, _) in &c.train {
-            learn.document(t).unwrap();
+            learn.xml(t).unwrap();
         }
         let schema = learn.grammars().unwrap();
         let g1 = schema.attach(&strings).unwrap();

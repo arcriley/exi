@@ -30,7 +30,7 @@ follows EXIficient and documents the difference in the code.
 ## The `exi` tool
 
 ```sh
-cargo build --release --features infer,xhtml5,html5ever
+cargo build --release --features dom,xsd,xhtml5,html5ever
 target/release/exi encode logo.svg -o logo.exi
 target/release/exi decode logo.exi
 target/release/exi compile schema.xsd -o schema.exig
@@ -108,8 +108,7 @@ The defaults are `std`, `xml`, `bit-packed`, `compression` and `exig`.
 | `compression` | pre-compression and DEFLATE compression |
 | `exig` | load and save grammar files, and generate Rust from them at build time |
 | `xsd` | the XML Schema compiler |
-| `infer` | schemas learned from example documents |
-| `dom` | the document tree |
+| `dom` | the document tree, and schemas learned from example documents |
 | `html`, `html5ever`, `xhtml5` | HTML in and out, HTML parsing, the XHTML5 profile |
 | `capi` | the C ABI (`libexi.so`) |
 
@@ -163,8 +162,8 @@ cargo test --all-features --test w3c -- --nocapture
 ## Benchmarks
 
 ```sh
-cargo bench --features infer
-cargo bench --bench codecs --features infer,xhtml5,html5ever
+cargo bench --features dom,xsd
+cargo bench --bench codecs --features dom,xhtml5,html5ever
 benches/compare.sh            # against xmllint, gzip, xz, zstd and EXIficient
 ```
 
@@ -175,10 +174,8 @@ benches/compare.sh            # against xmllint, gzip, xz, zstd and EXIficient
 
 Under heavy development. The API is not frozen, there is some deep work to optimize decoding, so API changes are likely minor.
 
-The largest piece is runtime grammar learning (currently "infer" feature for schema/grammar learning) which will allow greatly accelerated XML
+The largest piece is runtime grammar learning (`dom::learn`, part of the `dom` feature) which will allow greatly accelerated XML
 parsing. Currently we are within 5% of the speed of libxml2 for parsing unknown schemas to DOM and slower for SAX.
-
-`infer` is expected to be combined with be combined with the `xml` and `xsd` features before 1.0.
 
 ## License
 

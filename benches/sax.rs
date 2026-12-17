@@ -24,12 +24,12 @@
 //! parser did the same work.
 //!
 //! Pass `--router` to measure routing top-level stanzas from the generated XMPP sessions.
-//! Use `--features infer -- --exi-router` for XMPP stanza encoding and routing from frames and continuous streams.
+//! Use `--features dom -- --exi-router` for XMPP stanza encoding and routing from frames and continuous streams.
 //! The counting benchmark writes `target/bench/sax.csv` and `target/bench/sax.meta`.
 
 #[path = "sax/router.rs"]
 mod router;
-#[cfg(all(feature = "infer", feature = "bit-packed"))]
+#[cfg(all(feature = "dom", feature = "bit-packed"))]
 #[path = "sax/exi_router.rs"]
 mod exi_router;
 mod common;
@@ -413,10 +413,10 @@ fn main() {
     };
 
     if std::env::args().any(|a| a == "--exi-router") {
-        #[cfg(all(feature = "infer", feature = "bit-packed"))]
+        #[cfg(all(feature = "dom", feature = "bit-packed"))]
         return exi_router::bench(&t);
-        #[cfg(not(all(feature = "infer", feature = "bit-packed")))]
-        panic!("--exi-router requires infer and bit-packed");
+        #[cfg(not(all(feature = "dom", feature = "bit-packed")))]
+        panic!("--exi-router requires dom and bit-packed");
     }
 
     let expat = Expat::load();

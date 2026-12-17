@@ -3,7 +3,7 @@
 // document.
 use super::{Timing, common, time_op};
 use exi::grammar::{GrammarSet, Grammars};
-use exi::infer::{Fit, SchemaInference};
+use exi::dom::learn::{Fit, Learner};
 use exi::strings::{GlobalConfig, GlobalStrings};
 use exi::xml::{XmlConfig, XmlReader};
 use exi::{
@@ -220,9 +220,9 @@ pub(super) fn bench(t: &Timing) {
             )))
             .expect("generate XMPP sessions first")
         };
-        let mut learn = SchemaInference::new().fit(Fit::General);
+        let mut learn = Learner::new().fit(Fit::General);
         for stanza in read("train").lines() {
-            learn.document(stanza.as_bytes()).unwrap();
+            learn.xml(stanza.as_bytes()).unwrap();
         }
         let schema = learn.grammars().unwrap();
         let g = schema.attach(&pool).unwrap();

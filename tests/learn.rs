@@ -1,6 +1,6 @@
-// tests/infer.rs
+// tests/learn.rs
 //
-// Schema inference tests
+// Schema learning tests
 // Copyright © 2026 Arc Riley
 //
 // This file is free software and available for distribution by
@@ -10,16 +10,16 @@
 //
 //! Schemas learned from the documents in `fixtures/input/infer` accept those documents in
 //! strict streams, and the streams read back to the same elements, attributes and text.
-#![cfg(feature = "infer")]
+#![cfg(all(feature = "dom", feature = "xml"))]
 
 use std::path::Path;
 
 use exi::grammar::{GrammarSet, Grammars};
-use exi::infer::{Fit, SchemaInference};
+use exi::dom::learn::{Fit, Learner};
 use exi::strings::{GlobalConfig, GlobalStrings};
 use exi::xml::{XmlConfig, XmlReader};
 use exi::{
-    Coding, EventSink, Options, OwnedEvent, OwnedValue, Reader, ReaderConfig, Step, Writer,
+    Coding, Options, OwnedEvent, OwnedValue, Reader, ReaderConfig, Step, Writer,
     WriterConfig,
 };
 
@@ -140,9 +140,9 @@ fn exi_events(g: &Grammars<'_>, exi: &[u8]) -> Vec<OwnedEvent> {
 }
 
 fn learn(fit: Fit, docs: &[Vec<u8>]) -> GrammarSet {
-    let mut l = SchemaInference::new().fit(fit);
+    let mut l = Learner::new().fit(fit);
     for d in docs {
-        l.document(d).unwrap();
+        l.xml(d).unwrap();
     }
     match l.grammars() {
         Ok(g) => g,
@@ -201,9 +201,9 @@ fn every_document_at_once() {
 /// agree, and Exact's enumeration.
 #[test]
 fn orders_model() {
-    let mut l = SchemaInference::new().fit(Fit::Exact);
+    let mut l = Learner::new().fit(Fit::Exact);
     for d in corpus(&["orders-1.xml", "orders-2.xml"]) {
-        l.document(&d).unwrap();
+        l.xml(&d).unwrap();
     }
     let t = &l.schemas()[0].text;
     assert!(t.contains("<xs:element name=\"order\">\n    <xs:complexType>\n      <xs:choice minOccurs=\"0\" maxOccurs=\"unbounded\">"), "{t}");
@@ -233,9 +233,9 @@ fn write_inferred_fixtures() {
         ("orders", &["orders-1.xml", "orders-2.xml"][..]),
     ] {
         for fit in [Fit::General, Fit::Exact] {
-            let mut l = SchemaInference::new().fit(fit);
+            let mut l = Learner::new().fit(fit);
             for d in corpus(names) {
-                l.document(&d).unwrap();
+                l.xml(&d).unwrap();
             }
             let dir = Path::new("fixtures/input/inferred").join(format!(
                 "{kind}-{}",
@@ -253,21 +253,22 @@ fn write_inferred_fixtures() {
     }
 }
 
+/// The tree is what is learned, edits included.
 #[test]
-fn as_an_event_sink() {
-    // Any event source feeds it: here the events of one document, given one by one.
-    let strings = GlobalStrings::new(GlobalConfig::new()).unwrap();
-    let set = GrammarSet::schemaless();
-    let g = set.attach(&strings).unwrap();
-    let mut l = SchemaInference::new();
-    for e in xml_events(&g, b"<a><b>1</b><b>2</b></a>") {
-        l.event(&e.as_event()).unwrap();
-    }
-    assert!(
-        l.schemas()[0]
-            .text
-            .contains("<xs:element name=\"b\" type=\"xs:unsignedInt\"/>")
-    );
+fn learns_from_an_edited_tree() -> exi::Result<()> {
+    use exi::dom::Document;
+    let strings = GlobalStrings::new(GlobalConfig::new())?;
+    let mut doc = Document::parse_xml(&strings, b"<feed><entry>1</entry></feed>")?;
+    let root = doc.root().unwrap();
+    let added = doc.new_child(root, "entry", None)?;
+    let text = doc.new_text("2");
+    doc.append_child(added, text)?;
+    let mut l = Learner::new();
+    l.document(&doc)?;
+    let xsd = &l.schemas()[0].text;
+    assert!(xsd.contains("<xs:element ref=\"entry\" maxOccurs=\"unbounded\"/>"), "{xsd}");
+    assert!(xsd.contains("<xs:element name=\"entry\" type=\"xs:unsignedInt\"/>"), "{xsd}");
+    Ok(())
 }
 
 /// Each value seen widens a slot's type just enough: from one document to the next, the
@@ -275,9 +276,9 @@ fn as_an_event_sink() {
 #[test]
 fn types_widen_across_documents() {
     let declared = |values: &[&str]| -> String {
-        let mut l = SchemaInference::new();
+        let mut l = Learner::new();
         for v in values {
-            l.document(format!("<r><a>{v}</a></r>").as_bytes()).unwrap();
+            l.xml(format!("<r><a>{v}</a></r>").as_bytes()).unwrap();
         }
         let text = l.schemas()[0].text.clone();
         let line = text.lines().find(|l| l.contains(r#"name="a""#)).unwrap();
@@ -324,8 +325,8 @@ fn exact_fits_refuse_what_was_not_seen() {
 #[test]
 fn xsi_nil_infers_nillable_without_widening_type() {
     let xml = br#"<r xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><temp>21</temp><temp xsi:nil="true"/><box><item>1</item></box><box xsi:nil="true"/><keep xsi:nil="false">5</keep></r>"#;
-    let mut l = SchemaInference::new();
-    l.document(xml).unwrap();
+    let mut l = Learner::new();
+    l.xml(xml).unwrap();
     let text = &l.schemas()[0].text;
     assert!(
         text.contains(r#"<xs:element name="temp" type="xs:unsignedInt" nillable="true"/>"#),
@@ -359,12 +360,12 @@ fn xsi_nil_infers_nillable_without_widening_type() {
 
 #[test]
 fn exact_fit_skips_untrimmed_and_zero_cap_enumerations() {
-    let mut zero = SchemaInference::new().fit(Fit::Exact).max_enumeration(0);
-    zero.document(b"<r><k>a</k><k>a</k></r>").unwrap();
+    let mut zero = Learner::new().fit(Fit::Exact).max_enumeration(0);
+    zero.xml(b"<r><k>a</k><k>a</k></r>").unwrap();
     assert!(zero.schemas()[0].text.contains(r#"name="k" type="xs:string""#));
 
-    let mut padded = SchemaInference::new().fit(Fit::Exact);
-    padded.document(b"<r><k> a </k><k> a </k><k>b</k><k>b</k></r>").unwrap();
+    let mut padded = Learner::new().fit(Fit::Exact);
+    padded.xml(b"<r><k> a </k><k> a </k><k>b</k><k>b</k></r>").unwrap();
     assert!(padded.schemas()[0].text.contains(r#"name="k" type="xs:string""#));
 }
 
@@ -384,13 +385,13 @@ fn example_order_does_not_change_the_schema() {
     for docs in sets.iter().copied().chain([orders.as_slice()]) {
         for fit in [Fit::General, Fit::Exact] {
             let text = |rev: bool| {
-                let mut l = SchemaInference::new().fit(fit);
+                let mut l = Learner::new().fit(fit);
                 let mut d: Vec<&[u8]> = docs.to_vec();
                 if rev {
                     d.reverse();
                 }
                 for x in d {
-                    l.document(x).unwrap();
+                    l.xml(x).unwrap();
                 }
                 (l.schemas()[0].text.clone(), l.grammars().unwrap().to_exig().unwrap())
             };
@@ -403,8 +404,8 @@ fn example_order_does_not_change_the_schema() {
 
 #[test]
 fn text_beside_children_is_mixed() {
-    let mut l = SchemaInference::new();
-    l.document(b"<p>text <b>bold</b> more</p>").unwrap();
+    let mut l = Learner::new();
+    l.xml(b"<p>text <b>bold</b> more</p>").unwrap();
     let t = &l.schemas()[0].text;
     assert!(t.contains("<xs:complexType mixed=\"true\">"), "{t}");
 }
@@ -430,7 +431,7 @@ fn learned_schemas_refuse_unseen_structure() {
 
 #[test]
 fn nothing_learned() {
-    let l = SchemaInference::new();
+    let l = Learner::new();
     assert!(l.schemas().is_empty());
     assert_eq!(l.grammars().unwrap_err().kind(), exi::ErrorKind::State);
 }
@@ -438,19 +439,19 @@ fn nothing_learned() {
 #[test]
 fn adding_examples_widens_values_and_relaxes_presence() {
     let mut inference =
-        SchemaInference::new().fit(Fit::General).max_enumeration(0);
+        Learner::new().fit(Fit::General).max_enumeration(0);
     let first = b"<r code='1'><n>2</n></r>";
     let second = b"<r><n>2.5</n><n>3</n></r>";
     let third = b"<r><n>unknown</n></r>";
-    inference.document(first).unwrap();
-    inference.document(second).unwrap();
+    inference.xml(first).unwrap();
+    inference.xml(second).unwrap();
     for (set, documents) in [
         (
             inference.grammars().unwrap(),
             vec![first.as_slice(), second.as_slice()],
         ),
         {
-            inference.document(third).unwrap();
+            inference.xml(third).unwrap();
             (
                 inference.grammars().unwrap(),
                 vec![first.as_slice(), second.as_slice(), third.as_slice()],
@@ -469,31 +470,37 @@ fn adding_examples_widens_values_and_relaxes_presence() {
     }
 }
 
-#[cfg(all(feature = "dom", feature = "exig"))]
+/// A tree read from XML in pieces, its learned grammars saved as `.exig` and loaded
+/// again, and the tree written as a strict stream under them.
+#[cfg(feature = "exig")]
 #[test]
 fn learn_dom_from_chunks_and_encode_with_reloaded_exig() -> exi::Result<()> {
-    use exi::dom::{Document, LearningDocumentBuilder, XmlParseOptions};
+    use exi::dom::{Document, DocumentBuilder, XmlParseOptions};
 
     let xml = br#"<feed xmlns="urn:f"><value unit="V">21</value><value unit="A">7</value></feed>"#;
     let strings = GlobalStrings::new(GlobalConfig::new())?;
     let empty = GrammarSet::schemaless();
     let initial = empty.attach(&strings)?;
     let mut reader: XmlReader = XmlReader::new(XmlConfig::new(), &initial);
-    let mut builder = LearningDocumentBuilder::new(&strings);
+    let mut builder = DocumentBuilder::new(&strings);
     for part in xml.chunks(3) {
         assert_eq!(reader.feed(part), part.len());
         assert_eq!(exi::transcode(&mut reader, &mut builder)?, exi::Status::NeedInput);
     }
     reader.end_input();
     assert_eq!(exi::transcode(&mut reader, &mut builder)?, exi::Status::End);
-    let (doc, learned) = builder.finish()?;
-    let opts = XmlParseOptions::new();
-    let (_, from_slice) = Document::parse_xml_learning(&strings, xml, &opts)?;
-    assert_eq!(learned.digest()?, from_slice.digest()?);
+    let doc = builder.finish()?;
+    let mut l = Learner::new();
+    l.document(&doc)?;
+    let learned = l.grammars()?;
+    let mut from_text = Learner::new();
+    from_text.xml(xml)?;
+    assert_eq!(learned.digest()?, from_text.grammars()?.digest()?);
 
     let restored = GrammarSet::from_exig(&learned.to_exig()?)?;
     let output_pool = GlobalStrings::new(GlobalConfig::new())?;
     let g = restored.attach(&output_pool)?;
+    let opts = XmlParseOptions::new();
     let seeded = Document::parse_xml_with_grammars(&g, xml, &opts)?;
     assert_eq!(seeded.to_xml()?, doc.to_xml()?);
     let options = Options::builder().coding(Coding::ByteAligned).strict(true).build()?;

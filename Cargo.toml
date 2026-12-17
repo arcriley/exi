@@ -40,9 +40,8 @@ exig = ["dep:sha2", "header-options"]
 xml = []
 # The XML Schema compiler (exi::xsd): XSD documents to grammars. Reads XSD with the XML reader.
 xsd = ["xml"]
-# Schemas learned from example documents (exi::infer). Writes XSD and compiles it.
-infer = ["xsd"]
-# Layer 2: the document tree, after libxml2 (exi::dom).
+# Layer 2: the document tree, after libxml2 (exi::dom), and with xml, schemas learned from
+# example documents (exi::dom::learn).
 dom = []
 # CPython SAX and DOM extension (built by setuptools).
 python = ["std", "dom", "xml", "xsd", "exig", "bit-packed"]
@@ -60,7 +59,7 @@ bit-packed = []
 compression = ["std", "dep:flate2"]
 
 [[bin]]
-# The command-line tool. Commands that need xsd or infer say so when those are off.
+# The command-line tool. Commands that need xsd or dom say so when those are off.
 name = "exi"
 path = "src/bin/exi.rs"
 required-features = ["std", "xml", "exig"]
@@ -68,17 +67,17 @@ doc = false
 bench = false
 
 [[bench]]
-# cargo bench --bench throughput --features infer (a std-only harness: no downloads needed)
+# cargo bench --bench throughput --features dom,xsd (a std-only harness: no downloads needed)
 name = "throughput"
 harness = false
-required-features = ["infer"]
+required-features = ["dom", "xsd"]
 
 [[bench]]
-# cargo bench --bench codecs --features infer,xhtml5,html5ever: EXI codings, LZ4 and zstd
+# cargo bench --bench codecs --features dom,xhtml5,html5ever: EXI codings, LZ4 and zstd
 # over XMPP stanzas and documents; CSV files for charts in target/bench.
 name = "codecs"
 harness = false
-required-features = ["infer", "xhtml5", "html5ever"]
+required-features = ["dom", "xhtml5", "html5ever"]
 
 [[bench]]
 name = "device"

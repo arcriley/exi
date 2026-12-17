@@ -144,7 +144,6 @@ fn features() -> Vec<&'static str> {
         ("header-options", cfg!(feature = "header-options")),
         ("bare-header-only", cfg!(feature = "bare-header-only")),
         ("xsd", cfg!(feature = "xsd")),
-        ("infer", cfg!(feature = "infer")),
         ("dom", cfg!(feature = "dom")),
         ("html", cfg!(feature = "html")),
         ("html5ever", cfg!(feature = "html5ever")),

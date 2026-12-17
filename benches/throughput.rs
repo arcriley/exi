@@ -11,10 +11,9 @@
 //! Time the crate's main paths over two generated documents (an SVG drawing and a data
 //! feed, about 1 MB each) and any `.xml` or `.svg` files in `benches/data`.
 //!
-//!     cargo bench --bench throughput --features infer                 # every case
-//!     cargo bench --bench throughput --features infer -- encode svg   # cases with every word
-//!     cargo bench --bench throughput --features infer -- --corpus DIR # write the documents
-//!     cargo bench --bench throughput --features infer,dom             # and the document tree
+//!     cargo bench --bench throughput --features dom,xsd                 # every case
+//!     cargo bench --bench throughput --features dom,xsd -- encode svg   # cases with every word
+//!     cargo bench --bench throughput --features dom,xsd -- --corpus DIR # write the documents
 //!
 //! Each case runs for about a second after a warm-up. A sample is the mean time of the
 //! runs in about 100 ms; the figures are the median of ten samples, input megabytes per
@@ -34,7 +33,7 @@
 //! behind, because a growing pool would change the times of the cases after it.
 //!
 //! For a separate in-memory comparison, run `fixtures/fetch-exificient.sh` once,
-//! then `cargo bench --bench throughput --features infer -- --exificient`.
+//! then `cargo bench --bench throughput --features dom,xsd -- --exificient`.
 //! Only this mode requires Java 11+ and the fixture jars. It checks event traces
 //! before comparing medians and writes `target/bench/exificient.csv`.
 
@@ -49,7 +48,7 @@ use std::time::{Duration, Instant};
 
 use common::Stats;
 use exi::grammar::{GrammarSet, Grammars};
-use exi::infer::{Fit, SchemaInference};
+use exi::dom::learn::{Fit, Learner};
 use exi::strings::{GlobalConfig, GlobalStrings};
 use exi::xml::{XmlConfig, XmlReader, XmlWriter, XmlWriterConfig};
 use exi::{
@@ -246,9 +245,9 @@ fn events(g: &Grammars<'_>, xml: &[u8]) -> Vec<OwnedEvent> {
     }
 }
 
-fn learn(xml: &[u8]) -> SchemaInference {
-    let mut l = SchemaInference::new().fit(Fit::Exact);
-    l.document(xml).unwrap();
+fn learn(xml: &[u8]) -> Learner {
+    let mut l = Learner::new().fit(Fit::Exact);
+    l.xml(xml).unwrap();
     l
 }
 
@@ -340,13 +339,27 @@ fn case(b: &Bench<'_>, name: &str, xml: &[u8]) {
     b.run(&format!("infer {name}"), n, || {
         black_box(learn(xml).schemas());
     });
+    let doc = exi::dom::Document::parse_xml(strings, xml).unwrap();
+    b.run(&format!("learn {name} from dom"), n, || {
+        let mut l = Learner::new().fit(Fit::Exact);
+        l.document(&doc).unwrap();
+        black_box(l);
+    });
+    drop(doc);
     let l = learn(xml);
     let docs = l.schemas();
+    b.run(&format!("grammars {name} learned"), n, || {
+        black_box(l.grammars().unwrap());
+    });
     b.run(
-        &format!("compile {name} inferred xsd"),
+        &format!("compile {name} learned xsd"),
         docs.iter().map(|d| d.text.len()).sum(),
         || {
-            black_box(l.grammars().unwrap());
+            let mut c = exi::xsd::XsdCompiler::new();
+            for d in &docs {
+                c = c.document(&d.location, d.text.as_bytes());
+            }
+            black_box(c.compile(&docs[0].location).unwrap());
         },
     );
     let set = l.grammars().unwrap();

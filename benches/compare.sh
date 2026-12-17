@@ -9,7 +9,7 @@
 # Uses: hyperfine, xmllint, gzip, xz, zstd, and EXIficient (java with the jars from
 # fixtures/fetch-exificient.sh, or EXIFICIENT_CP set to a classpath).
 #
-# For each document it learns a schema from the document itself (`exi infer`), so the
+# For each document it learns a schema from the document itself (`exi learn`), so the
 # strict rows show the best case: a schema that fits exactly.
 #
 # HTML pages (.html, .htm) get their own rows: the page, the page compressed, and EXI
@@ -39,11 +39,11 @@ done
 mkdir -p "$work"
 cd "$root"
 
-cargo build --quiet --release --features infer,xhtml5,html5ever
+cargo build --quiet --release --features dom,xhtml5,html5ever
 exi=$root/target/release/exi
 
 if [ ${#docs[@]} -eq 0 ]; then
-    cargo bench --quiet --features infer --bench throughput -- --corpus "$work/corpus" >/dev/null
+    cargo bench --quiet --features dom,xsd --bench throughput -- --corpus "$work/corpus" >/dev/null
     docs=("$work"/corpus/*)
     for f in benches/data/*.xml benches/data/*.svg; do
         [ -e "$f" ] && docs+=("$f")
@@ -143,7 +143,7 @@ for doc in "${docs[@]}"; do
     mkdir -p "$d"
     cp "$doc" "$d/in.xml"
 
-    "$exi" infer --exact "$d/in.xml" -d "$d/xsd" -o "$d/schema.exig" 2>/dev/null
+    "$exi" learn --exact "$d/in.xml" -d "$d/xsd" -o "$d/schema.exig" 2>/dev/null
     "$exi" encode "$d/in.xml" -o "$d/exi"
     "$exi" encode -c bit "$d/in.xml" -o "$d/bit.exi"
     "$exi" encode -c pre "$d/in.xml" -o "$d/pre.exi"

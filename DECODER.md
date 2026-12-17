@@ -40,7 +40,7 @@ Everything else in this file was written earlier.
   source ~/work/emsdk/emsdk_env.sh
   export CARGO_TARGET_WASM32_UNKNOWN_EMSCRIPTEN_RUSTFLAGS="-C link-arg=-sALLOW_MEMORY_GROWTH=1 -C link-arg=-sNODERAWFS=1"
   CARGO_TARGET_DIR=target/wasm-bench cargo +nightly bench --no-run \
-      --target wasm32-unknown-emscripten --bench throughput --features infer
+      --target wasm32-unknown-emscripten --bench throughput --features dom,xsd
   node target/wasm-bench/.../throughput-*.js decode orders
   ```
 
@@ -155,6 +155,18 @@ unchanged. `transcode` from XML still uses `next`, so XML to EXI is
 unchanged; overriding `XmlReader`'s `drain` with `visit` would speed it
 up, but `visit` poisons the reader when the sink fails, and the default
 `drain` does not.
+
+Schema learning then moved into the tree (`dom::learn`, replacing the
+`infer` feature). Testing a value only against the types still possible
+took learning from events to 15.1 ms for orders and 6.8 ms for svg.
+Learning from a parsed tree, borrowing its text, takes 10.8 and 4.1 ms
+after `parse_xml` (6.2 and 2.9 ms); from XML text to the learned
+schema is 17.1 and 7.1 ms. Grammars built straight from the learned
+declarations take 0.14 and 0.23 ms; compiling the learned XSD took 0.20
+and 0.41 ms. The old `parse_xml_learning`, a tree and grammars in one
+pass over events, took 30.8 ms for orders. Measured with
+`cargo bench --bench throughput --features dom,xsd -- learn` (and
+`infer`), pinned to one CPU.
 
 ### EXI: libexi against EXIficient
 
@@ -331,7 +343,7 @@ restricted prototype. The measurements include streaming support with
 
 The repository benchmark also tested the effect of a strict schema
 inferred ahead of time. Run
-`cargo bench --bench throughput --features infer -- decode orders byte`.
+`cargo bench --bench throughput --features dom,xsd -- decode orders byte`.
 In a separate run the pull and bulk times were 22.86 and 18.04 ms
 schema-less, and 15.76 and 11.90 ms with the strict schema. Both changes
 helped on this document. These are host results. The RISC-V build was
@@ -374,7 +386,7 @@ The throughput benchmark ran on orders in alternating build order
 (before, after, after, before). Each time is the mean of two ten-batch
 medians in milliseconds. `decode-all` includes the options document.
 `encode` includes XML parsing. Run `cargo bench --bench throughput
---features infer -- orders` to measure both.
+--features dom,xsd -- orders` to measure both.
 
 | Schema | Coding | decode-all before → after | encode before → after |
 |---|---|---:|---:|
@@ -422,7 +434,7 @@ schema-less decode gain was small relative to variation across runs.
 ### Comparing EXI decoders
 
 With Java 11 or later, run `fixtures/fetch-exificient.sh` once, then
-`cargo bench --bench throughput --features infer -- --exificient`.
+`cargo bench --bench throughput --features dom,xsd -- --exificient`.
 The benchmark writes `target/bench/exificient.csv`. Each row compares
 the same EXI bytes and options. The harness checks the ordered events,
 expanded names and values before reporting times. Strict mode removes

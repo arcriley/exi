@@ -75,6 +75,8 @@
 mod arena;
 mod attr;
 mod io;
+#[cfg(feature = "xml")]
+pub mod learn;
 mod ns;
 #[cfg(feature = "xml")]
 mod parse;
@@ -82,8 +84,6 @@ pub mod raw;
 mod tree;
 
 pub use io::{DocEvents, DocumentBuilder};
-#[cfg(feature = "infer")]
-pub use io::LearningDocumentBuilder;
 #[cfg(feature = "xml")]
 pub use io::XmlParseOptions;
 #[cfg(feature = "std")]

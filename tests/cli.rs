@@ -9,7 +9,7 @@
 // communicating that changes are made under these same conditions.
 //
 //! The `exi` command-line tool, run as a user would.
-#![cfg(all(feature = "infer", feature = "std", feature = "exig"))]
+#![cfg(all(feature = "dom", feature = "xsd", feature = "std", feature = "exig"))]
 
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
@@ -90,7 +90,7 @@ fn inferred_schema_names_itself_in_the_stream() {
     std::fs::create_dir_all(&dir).unwrap();
     let exig = dir.join("logo.exig");
     let exig = exig.to_str().unwrap();
-    ok(&["infer", "--exact", SVG, "-o", exig], b"");
+    ok(&["learn", "--exact", SVG, "-o", exig], b"");
     let strict = ok(&["encode", "-s", exig, SVG], b"");
     let digest = String::from_utf8(ok(&["digest", exig], b"")).unwrap();
     let info = String::from_utf8(ok(&["info"], &strict)).unwrap();
@@ -103,7 +103,7 @@ fn inferred_schema_names_itself_in_the_stream() {
     assert_eq!(ok(&["encode", "-s", exig], &back), strict);
     // A different schema is refused by name.
     let xsd = dir.join("xsd");
-    ok(&["infer", SVG, "-d", xsd.to_str().unwrap()], b"");
+    ok(&["learn", SVG, "-d", xsd.to_str().unwrap()], b"");
     let main = xsd.join("schema.xsd");
     let xlink = xsd.join("schema-xlink.xsd");
     assert!(
@@ -132,7 +132,7 @@ fn usage_errors() {
     assert!(err(&["encode", "--bare=yes"], b"").contains("--bare takes no value"));
     assert!(err(&["encode", "--coding="], b"").contains("unknown --coding ``"));
     assert!(
-        err(&["infer", "fixtures/input/infer/feed.xml"], b"").contains("give a directory with -d")
+        err(&["learn", "fixtures/input/infer/feed.xml"], b"").contains("give a directory with -d")
     );
 }
 
@@ -207,12 +207,12 @@ cases!(rejected_command;
     missing_option_value(&["encode", "--coding"], "--coding needs a value"),
     invalid_level(&["encode", "--level", "x"], "--level needs a number"),
     invalid_top(&["xhtml5", "--top", "x"], "--top needs a number"),
-    invalid_enumeration_cap(&["infer", "--max-enum", "x"], "--max-enum needs a number"),
+    invalid_enumeration_cap(&["learn", "--max-enum", "x"], "--max-enum needs a number"),
     extra_input(&["decode", "first.exi", "second.exi"], "give one input file"),
     empty_exi_header(&["decode"], "the input ends inside the EXI header"),
     compile_missing_input(&["compile"], "give the .xsd files to compile"),
     compile_missing_output(&["compile", "fixtures/input/reading.xsd"], "give the output file"),
-    infer_missing_input(&["infer"], "give one or more example documents"),
+    learn_missing_input(&["learn"], "give one or more example documents"),
     digest_missing_input(&["digest"], "give an .exig file, or .xsd files"),
 );
 
@@ -228,7 +228,7 @@ fn compile_and_print_grammar_through_pipes() {
 
 #[test]
 fn infer_schema_from_stdin() {
-    let text = ok(&["infer", "--max-enum=3", "-"], b"<reading>21</reading>");
+    let text = ok(&["learn", "--max-enum=3", "-"], b"<reading>21</reading>");
     assert!(exi::grammar::GrammarSet::from_xsd(&text).is_ok());
     assert!(String::from_utf8(text).unwrap().contains("name=\"reading\""));
 }

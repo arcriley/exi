@@ -27,7 +27,7 @@
 //! | Canonical EXI (`canonical`, [`WriterConfig::canonical`]) | |
 //! | `.exig` grammar files (feature `exig`) | |
 //! | The XSD compiler (`xsd`) | |
-//! | Schemas learned from example documents (`infer`) | |
+//! | Schemas learned from example documents (`dom`) | |
 //! | Layer 2: the document tree, after libxml2's (`dom`) | |
 //! | HTML pages in and out (`html`, `html5ever`), the XHTML5 profile (`xhtml5`) | |
 //! | String tables shared across sessions | |
@@ -38,13 +38,13 @@
 //! # The `exi` tool
 //!
 //! `src/bin/exi.rs` wraps the crate: `exi encode`, `decode`, `info`,
-//! `compile`, `infer`, `exig`, `digest`, `xhtml`, `xhtml5` and
+//! `compile`, `learn`, `exig`, `digest`, `xhtml`, `xhtml5` and
 //! `features`. It is built with the crate's features, and a command
 //! that needs a feature the build lacks says which one. `exi help`
 //! lists the commands.
 //!
 //! ```text
-//! cargo build --release --features infer,xhtml5,html5ever
+//! cargo build --release --features dom,xsd,xhtml5,html5ever
 //! exi encode logo.svg | zstd -19 > logo.svg.exi.zst
 //! exi encode --html --xhtml5 page.html -o page.xhtml.exi
 //! exi decode --html page.xhtml.exi
@@ -52,7 +52,7 @@
 //!
 //! # Benchmarks
 //!
-//! `cargo bench --features infer` times the main paths;
+//! `cargo bench --features dom` times the main paths;
 //! `benches/compare.sh` compares sizes and times with other XML and EXI
 //! tools, and HTML pages (`.html`) with their XHTML5 EXI.
 //!
@@ -70,8 +70,7 @@
 //! | [`reader`], [`writer`] | EXI in and out |
 //! | `xml` | XML text in and out (feature `xml`) |
 //! | `xsd` | XSD documents to grammars (feature `xsd`) |
-//! | `infer` | schemas learned from example documents (feature `infer`) |
-//! | `dom` | layer 2: the document tree, after libxml2's (feature `dom`) |
+//! | `dom` | layer 2: the document tree, after libxml2's, and schemas learned from example documents (feature `dom`) |
 //! | `html` | HTML pages as EXI events and back (features `html`, `html5ever`, `xhtml5`) |
 //! | `capi` | the C ABI (feature `capi`) |
 //!
@@ -128,8 +127,6 @@ pub mod grammar;
 pub mod header;
 #[cfg(feature = "html")]
 pub mod html;
-#[cfg(feature = "infer")]
-pub mod infer;
 pub(crate) mod input;
 mod lexical;
 pub mod limits;

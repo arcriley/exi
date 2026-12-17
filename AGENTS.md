@@ -63,14 +63,13 @@ works, how the code is laid out, how to build and test it, the decisions already
 | `src/reader.rs`, `src/reader/blocks.rs` | Layer 1 reader, frame boundaries and compressed blocks |
 | `src/writer.rs`, `src/writer/attributes.rs` | Layer 1 writer, canonical writing and pending start tags |
 | `src/canonical.rs` | Canonical EXI rules, value normalization, EXIficient differences |
-| `src/grammar/` | Built-in and schema-informed grammars, `.exig` reading and writing, code-table cache |
+| `src/grammar/` | Built-in and schema-informed grammars, `.exig` reading and writing, code-table cache; `components.rs` turns schema components into grammars for both the XSD compiler and `dom::learn` |
 | `src/strings.rs`, `src/strings/hash.rs`, `src/tables.rs` | Global string pool and per-stream string tables |
 | `src/lexical.rs`, `src/value.rs` | Lexical forms and typed values |
 | `src/xml/` | The XML 1.0 text reader and writer (libexi has its own parser on purpose); `whole.rs` reads whole documents in one loop for the DOM and `visit`; `scan.rs` holds the SSE2/SWAR byte scanners |
 | `src/xsd/` | XSD compiler (feature `xsd`) |
-| `src/infer.rs` | Schemas learned from example documents (feature `infer`) |
 | `src/html/` | HTML pipeline and the XHTML5 profile (features `html`, `html5ever`, `xhtml5`) |
-| `src/dom/` | Layer 2 document tree (feature `dom`): `mod.rs` types and node creation, `tree.rs`, `attr.rs`, `ns.rs`, `io.rs` (builder, events, `XmlParseOptions`), `parse.rs` (XML text straight into a tree), `arena.rs`, `raw.rs` (C structs) |
+| `src/dom/` | Layer 2 document tree (feature `dom`): `mod.rs` types and node creation, `learn.rs` (schemas learned from example trees; with `xml`), `tree.rs`, `attr.rs`, `ns.rs`, `io.rs` (builder, events, `XmlParseOptions`), `parse.rs` (XML text straight into a tree), `arena.rs`, `raw.rs` (C structs) |
 | `src/capi/` | C ABI (feature `capi`); `dom.rs` is the libxml2-style C DOM |
 | `src/bin/exi.rs` | The `exi` command-line tool |
 | `include/` | Generated `exi.h` and hand-written `exi_dom.h` and `exi_libxml_compat.h` |
@@ -91,8 +90,7 @@ Defaults: `std`, `xml`, `bit-packed`, `compression`, `exig`.
 | `compression` | Pre-compression and compression; DEFLATE through flate2 (needs `std`) |
 | `exig` | Grammar file I/O and host-side Rust generation |
 | `xsd` | XSD compiler |
-| `infer` | Schema inference (implies `xsd`) |
-| `dom` | Layer 2 tree |
+| `dom` | Layer 2 tree; with `xml`, schemas learned from examples (`dom::learn`) |
 | `python` | CPython bindings for `exi.sax` and `exi.dom` in `src/python/`, with a C adapter in `python/`. Install with `python -m pip install .` and run `python -m pytest tests/python` |
 | `html`, `html5ever`, `xhtml5` | HTML input, HTML text parsing, XHTML5 profile grammars |
 | `capi` | C ABI (implies `std`, `xml`, `dom`, `exig`) |
@@ -190,8 +188,8 @@ EXIficient bugs (fixtures left out):
 
 ```sh
 python3 benches/xmpp/gen_sessions.py          # regenerate the synthetic XMPP sessions
-cargo bench --bench throughput --features infer[,dom]  # main paths; dom adds tree cases
-cargo bench --bench codecs --features infer,xhtml5,html5ever [-- --quick | -- stanzas]
+cargo bench --bench throughput --features dom,xsd     # main paths, tree and learning cases
+cargo bench --bench codecs --features dom,xhtml5,html5ever [-- --quick | -- stanzas]
 cargo bench --bench xhtml5 --features xhtml5,html5ever [-- pages...]
 cargo bench --bench device --no-default-features --features std,bit-packed,exig [-- --server]
 benches/compare.sh [files...]                 # against xmllint, gzip, xz, zstd, EXIficient

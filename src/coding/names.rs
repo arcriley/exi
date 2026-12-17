@@ -346,7 +346,7 @@ pub fn read_value<D: Decoder, T: ReadTables + ?Sized>(
     let ch = Channel::Value(name);
     let v = read_uint(d, ch, limits.get_max_integer_octets())?;
     match v {
-        0 | 1 => read_hit(d, t.values(), name, v),
+        0 | 1 => read_hit(d, t, name, v),
         _ => {
             let len = v - 2;
             if len > limits.get_max_value_chars() {
@@ -363,31 +363,31 @@ pub fn read_value<D: Decoder, T: ReadTables + ?Sized>(
     }
 }
 
-pub(crate) fn read_hit<D: Decoder>(
+pub(crate) fn read_hit<D: Decoder, T: ReadTables + ?Sized>(
     d: &mut D,
-    t: &SessionTables<'_>,
+    t: &T,
     name: NameId,
     v: u64,
 ) -> Result<ValueRead> {
     let ch = Channel::Value(name);
     match v {
         0 => {
-            if !t.rules().get_local_partitions() {
+            if !t.values().rules().get_local_partitions() {
                 return Err(grammar(
                     "local value hit without local value partitions",
                 ));
             }
-            let part = t
-                .local_values(name)
-                .ok_or_else(|| grammar("local value number not assigned"))?;
-            let n = d.nbit(ch, width(part.count()))?;
-            part.get(n)
-                .map(ValueRead::Hit)
+            let count = t.local_value_count(name);
+            if count == 0 {
+                return Err(grammar("local value number not assigned"));
+            }
+            let n = d.nbit(ch, width(count))?;
+            t.value_hit(name, true, n)
                 .ok_or_else(|| grammar("local value number not assigned"))
         }
         _ => {
             let n = d.nbit(ch, width(t.global_value_count()))?;
-            t.global_value(n).map(ValueRead::Hit).ok_or_else(|| {
+            t.value_hit(name, false, n).ok_or_else(|| {
                 grammar("global value number beyond the partition")
             })
         }
@@ -411,6 +411,36 @@ pub trait ReadTables {
         name: NameId,
         s: &str,
     ) -> Result<Option<crate::strings::ValueId>>;
+    /// Called before one event adds more than one value (a list of
+    /// strings). Tables that cannot take back an added value when a
+    /// later one is cut off refuse.
+    fn several_values(&mut self) -> Result<()> {
+        Ok(())
+    }
+    /// Values in the global value partition.
+    fn global_value_count(&self) -> u32 {
+        self.values().global_value_count()
+    }
+    /// Numbers assigned in the local value partition of `name`.
+    fn local_value_count(&self, name: NameId) -> u32 {
+        self.values().local_value_count(name)
+    }
+    /// The value a hit names: local number `n` of `name`, or global
+    /// number `n`.
+    fn value_hit(
+        &self,
+        name: NameId,
+        local: bool,
+        n: u32,
+    ) -> Option<ValueRead> {
+        let t = self.values();
+        let id = if local {
+            t.local_values(name)?.get(n)
+        } else {
+            t.global_value(n)
+        };
+        id.map(ValueRead::Hit)
+    }
 }
 
 impl ReadTables for SessionTables<'_> {

@@ -128,3 +128,105 @@ fn bytes_after_the_document_are_ignored() -> exi::Result<()> {
     assert_eq!(events.len(), 4, "{events:?}");
     Ok(())
 }
+
+/// The events of a stream, or the kind of error it ends with, read in
+/// pieces of `chunk` bytes with the options in its header.
+#[cfg(feature = "exig")]
+fn outcome(
+    g: &Grammars<'_>,
+    mut bytes: &[u8],
+    chunk: usize,
+) -> Result<Vec<OwnedEvent>, ErrorKind> {
+    let mut reader =
+        Reader::<64>::new(ReaderConfig::new(g)).map_err(|e| e.kind())?;
+    let mut events = Vec::new();
+    loop {
+        let fed = reader.feed(&bytes[..bytes.len().min(chunk)]);
+        bytes = &bytes[fed..];
+        if bytes.is_empty() {
+            reader.end_input();
+        }
+        loop {
+            match reader.next().map_err(|e| e.kind())? {
+                Step::Event(event, _) => events.push(event.to_owned()),
+                Step::End => return Ok(events),
+                Step::NeedInput => break,
+            }
+        }
+    }
+}
+
+/// A list of strings adds several values in one event. Split anywhere,
+/// it reads as it does whole (found by fuzzing: a first item added
+/// before a later one was cut off was added again on the retry).
+#[cfg(feature = "exig")]
+#[test]
+fn split_string_lists_read_as_whole() -> exi::Result<()> {
+    let strings = GlobalStrings::new(GlobalConfig::new())?;
+    let set = GrammarSet::from_exig(include_bytes!(
+        "../fixtures/input/complex.exig"
+    ))?;
+    let g = set.attach(&strings)?;
+    // An xsi:type of xs:NMTOKENS, then a list of strings, in a stream
+    // that ends early.
+    let stream = [
+        0xa0, 0x68, 0x7e, 0x02, 0x08, 0x04, 0x30, 0x00, 0x7e, 0x02, 0x08,
+        0x04, 0x30, 0x00, 0x00, 0x14, 0x00, 0x14, 0x40, 0x00, 0x00, 0x00,
+        0x3f, 0xe9, 0x2d, 0x00, 0x14, 0x40, 0x00, 0x3f, 0xe9, 0x2d,
+    ];
+    let whole = outcome(&g, &stream, stream.len());
+    for chunk in 1..stream.len() {
+        assert_eq!(outcome(&g, &stream, chunk), whole, "pieces of {chunk}");
+    }
+    Ok(())
+}
+
+/// A list of strings that repeats its own items: the later items are
+/// hits on values the same event added. Split anywhere, it reads as it
+/// does whole.
+#[cfg(feature = "xsd")]
+#[test]
+fn split_lists_with_repeated_items_read_as_whole() -> exi::Result<()> {
+    let strings = GlobalStrings::new(GlobalConfig::new())?;
+    let set = GrammarSet::from_xsd(include_bytes!(
+        "../fixtures/input/string-list.xsd"
+    ))?;
+    let g = set.attach(&strings)?;
+    let mut codings = vec![Coding::ByteAligned];
+    if cfg!(feature = "bit-packed") {
+        codings.push(Coding::BitPacked);
+    }
+    for coding in codings {
+        let options =
+            Options::builder().coding(coding).strict(true).build()?;
+        let mut w =
+            Writer::new(Vec::new(), WriterConfig::new(options.clone(), &g))?;
+        w.start_element(("urn:l", "root"))?;
+        w.attribute("refs", "a b a")?;
+        for text in ["a b a b c", "c a c"] {
+            w.start_element(("urn:l", "tokens"))?;
+            w.text(text)?;
+            w.end_element()?;
+        }
+        w.start_element(("urn:l", "abc"))?;
+        w.text("A B C")?;
+        w.end_element()?;
+        w.start_element(("urn:l", "word"))?;
+        w.text("b")?;
+        w.end_element()?;
+        w.end_element()?;
+        w.end_document()?;
+        let bytes = w.into_sink();
+        let whole = decode(&g, &options, &bytes, bytes.len())?;
+        let text = format!("{whole:?}");
+        assert!(text.contains(r#"Str("c"), Str("a"), Str("c")"#), "{text}");
+        for chunk in 1..bytes.len() {
+            assert_eq!(
+                decode(&g, &options, &bytes, chunk)?,
+                whole,
+                "{coding:?} in pieces of {chunk}"
+            );
+        }
+    }
+    Ok(())
+}

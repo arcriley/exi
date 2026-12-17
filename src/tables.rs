@@ -930,6 +930,17 @@ impl<'a> SessionTables<'a> {
         s: &str,
     ) -> Result<Option<ValueId>> {
         self.check_name_id(name)?;
+        if !self.keeps_value(s) {
+            return Ok(None);
+        }
+        self.check_value(s.len())?;
+        let id = self.global().values().intern_id(s)?;
+        self.place_value(name, id, s.len() as u32);
+        Ok(Some(id))
+    }
+
+    /// Whether [`add_value`](Self::add_value) would add `s` (R5).
+    pub(crate) fn keeps_value(&self, s: &str) -> bool {
         let chars = if s.is_empty() {
             0
         } else if let Some(max_len) = self.rules.max_length {
@@ -941,15 +952,15 @@ impl<'a> SessionTables<'a> {
         } else {
             1
         };
-        if !self.rules.keeps(chars) {
-            return Ok(None);
-        }
-        self.check_value(s.len())?;
-        let id = self.global().values().intern_id(s)?;
-        self.place_value(name, id, s.len() as u32);
-        Ok(Some(id))
+        self.rules.keeps(chars)
     }
 
+    /// The global value count after `added` more values: it stops at
+    /// the capacity (R6).
+    pub(crate) fn global_value_count_after(&self, added: u32) -> u32 {
+        let n = self.global_value_count().saturating_add(added);
+        self.rules.capacity.map_or(n, |cap| n.min(cap))
+    }
 
     // ----- Self-contained elements (R7) -----
 

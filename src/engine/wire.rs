@@ -77,11 +77,28 @@ pub(crate) struct Probe<'p, 'a> {
     uris: u32,
     locals: Vec<(u32, u32)>,
     prefixes: Vec<(u32, u32)>,
+    /// Values added: in all, and by name for the local partitions.
+    values: u32,
+    local_values: Vec<(NameId, u32)>,
 }
 
 impl<'p, 'a> Probe<'p, 'a> {
     pub fn new(t: &'p SessionTables<'a>) -> Self {
-        Probe { t, uris: 0, locals: Vec::new(), prefixes: Vec::new() }
+        Probe {
+            t,
+            uris: 0,
+            locals: Vec::new(),
+            prefixes: Vec::new(),
+            values: 0,
+            local_values: Vec::new(),
+        }
+    }
+
+    fn local_added(&self, name: NameId) -> u32 {
+        self.local_values
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map_or(0, |(_, k)| *k)
     }
 }
 
@@ -124,8 +141,50 @@ impl ReadTables for Probe<'_, '_> {
     fn values(&self) -> &SessionTables<'_> {
         self.t
     }
-    fn add_value(&mut self, _: NameId, _: &str) -> Result<Option<ValueId>> {
+    // A list of strings can name a value it added earlier, so the
+    // counts, and with them the widths of later hits, follow.
+    fn add_value(&mut self, name: NameId, s: &str) -> Result<Option<ValueId>> {
+        if self.t.keeps_value(s) {
+            self.values += 1;
+            if self.t.rules().get_local_partitions() {
+                match self.local_values.iter_mut().find(|(n, _)| *n == name) {
+                    Some((_, k)) => *k += 1,
+                    None => self.local_values.push((name, 1)),
+                }
+            }
+        }
         Ok(None)
+    }
+    fn global_value_count(&self) -> u32 {
+        self.t.global_value_count_after(self.values)
+    }
+    fn local_value_count(&self, name: NameId) -> u32 {
+        self.t.local_value_count(name) + self.local_added(name)
+    }
+    // A value added in this event has no text yet: its hit reads as an
+    // empty literal. Only the bits read matter here.
+    fn value_hit(
+        &self,
+        name: NameId,
+        local: bool,
+        n: u32,
+    ) -> Option<ValueRead> {
+        let count = if local {
+            self.local_value_count(name)
+        } else {
+            self.global_value_count()
+        };
+        let t = self.t;
+        let id = if local {
+            t.local_values(name).and_then(|p| p.get(n))
+        } else {
+            t.global_value(n)
+        };
+        match id {
+            Some(id) => Some(ValueRead::Hit(id)),
+            None if n < count => Some(ValueRead::Literal(None)),
+            None => None,
+        }
     }
 }
 
@@ -172,6 +231,12 @@ impl ReadTables for TryTables<'_, '_> {
     }
     fn add_value(&mut self, name: NameId, s: &str) -> Result<Option<ValueId>> {
         self.t.add_value(name, s)
+    }
+    // A value is added for good. One is safe: it ends its event. Each
+    // further one could be cut off after the first was added.
+    fn several_values(&mut self) -> Result<()> {
+        self.need_probe = true;
+        Err(err(ErrorKind::Truncated, "probe needed for several values"))
     }
 }
 
@@ -462,6 +527,9 @@ fn read_list<D: Decoder, T: ReadTables + ?Sized>(
     if n > limits.get_max_list_items() as u64 {
         return Err(err(ErrorKind::Limit, "list longer than max_list_items"));
     }
+    if n > 1 && matches!(schema.rep(item), Representation::String { .. }) {
+        t.several_values()?;
+    }
     let mut items = Vec::with_capacity(n as usize);
     for _ in 0..n {
         let Representation::String { charset } = schema.rep(item) else {
@@ -501,7 +569,7 @@ fn read_value_charset<D: Decoder, T: ReadTables + ?Sized>(
     let v = read_uint(d, ch, limits.get_max_integer_octets())?;
     if v < 2 {
         // Hits are coded the same with or without a character set.
-        return names::read_hit(d, t.values(), name, v);
+        return names::read_hit(d, t, name, v);
     }
     let len = v - 2;
     if len > limits.get_max_value_chars() {

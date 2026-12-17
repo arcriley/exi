@@ -47,9 +47,14 @@ use crate::name::Name;
 use crate::value::{Value, ValueFlags};
 use crate::{Error, Limits, Result};
 
-/// Stop short of the session tables' `max_names`, so a document that
-/// might reach it is left to `XmlReader`, which applies it exactly.
+/// Stop short of the session tables' `max_names` and
+/// `max_string_table_bytes`, so a document that might reach them is
+/// left to `XmlReader`, which applies them exactly. The session adds a
+/// prefix per spelling, a URI per namespace, and a local name per
+/// spelling in each namespace (a prefix bound to many URIs in turn), so
+/// the bound is what all of those together could add.
 const NAME_BUDGET: usize = 30_000;
+const NAME_BYTE_BUDGET: usize = 32 << 20;
 
 /// What the document is read into. Each method returns `None` to leave
 /// the document to `XmlReader`.
@@ -218,6 +223,21 @@ pub(crate) fn text<'a>(
     })
 }
 
+/// Whether `names` spellings of `name_bytes` and `uris` URIs of
+/// `uri_bytes` stay within the budgets: every spelling's prefix, and
+/// its local name in no namespace and in each URI.
+fn within_budget(
+    names: usize,
+    name_bytes: usize,
+    uris: usize,
+    uri_bytes: usize,
+) -> bool {
+    let spaces = uris + 1;
+    names.saturating_mul(spaces + 1).saturating_add(uris) < NAME_BUDGET
+        && name_bytes.saturating_mul(spaces).saturating_add(uri_bytes)
+            < NAME_BYTE_BUDGET
+}
+
 /// Whether `limits` leave the names of a document to this reader.
 pub(crate) fn within(limits: &Limits) -> bool {
     // Only the session tables account for names shared across
@@ -240,6 +260,9 @@ pub(crate) fn read<'s, T: Target<'s>>(
         stack: Vec::new(),
         scopes: Vec::new(),
         names: HashMap::default(),
+        name_bytes: 0,
+        uris: HashMap::default(),
+        uri_bytes: 0,
         attrs: Vec::new(),
         value: String::new(),
         expanded: Vec::new(),
@@ -258,6 +281,11 @@ struct Parser<'s, 't, T: Target<'s>> {
     stack: Vec<Open<'s, T::El>>,
     scopes: Vec<Scope<'s, T::Ns>>,
     names: HashMap<&'s [u8], Qname<'s, T::Name>, FxBuildHasher>,
+    /// The bytes of the spellings in `names`.
+    name_bytes: usize,
+    /// The URIs declared, and their bytes.
+    uris: HashMap<String, (), FxBuildHasher>,
+    uri_bytes: usize,
     attrs: Vec<AttrSpan>,
     value: String,
     /// The current start tag's attributes.
@@ -373,13 +401,23 @@ impl<'s, T: Target<'s>> Parser<'s, '_, T> {
         if let Some(n) = self.names.get(q.as_bytes()) {
             return Some(*n);
         }
-        if self.names.len() >= NAME_BUDGET || !q.is_ascii() {
+        if !q.is_ascii() {
+            return None;
+        }
+        self.name_bytes += q.len();
+        if !self.within(self.names.len() + 1) {
             return None;
         }
         let (prefix, local) = reader::split_qname(q).ok()?;
         let n = Qname { prefix, local, t: self.t.name(prefix, local)? };
         self.names.insert(q.as_bytes(), n);
         Some(n)
+    }
+
+    /// Whether `names` spellings and the URIs declared stay within
+    /// the budgets.
+    fn within(&self, names: usize) -> bool {
+        within_budget(names, self.name_bytes, self.uris.len(), self.uri_bytes)
     }
 
     /// The nearest declaration in scope for `prefix`.
@@ -427,6 +465,15 @@ impl<'s, T: Target<'s>> Parser<'s, '_, T> {
                 || (!prefix.is_empty() && uri.is_empty())
             {
                 return None;
+            }
+            if !uri.is_empty() && !self.uris.contains_key(uri) {
+                self.uris.insert(uri.into(), ());
+                self.uri_bytes += uri.len();
+                let names = self.names.len();
+                let (bytes, uris) = (self.name_bytes, self.uris.len());
+                if !within_budget(names, bytes, uris, self.uri_bytes) {
+                    return None;
+                }
             }
             let ns = self.t.declare(el, prefix, uri)?;
             self.scopes.push(Scope { prefix, ns, empty: uri.is_empty() });
@@ -631,6 +678,12 @@ impl<'s, F: FnMut(&Event<'_>, &EventMeta) -> Result<()>> Events<'s, F> {
     }
 
     /// Reads all of `s`, from the start of the document to its end.
+    /// The line and column after the last character, as `XmlReader`
+    /// reports them at the end.
+    pub(crate) fn end(&mut self) -> (u32, u32) {
+        self.lines.line_column(self.s, self.s.len())
+    }
+
     pub(crate) fn read(&mut self, opts: Options) -> Option<()> {
         self.one(&Event::StartDocument, 0, 0)?;
         read(self.s, opts, self)?;
@@ -834,7 +887,12 @@ mod tests {
     use crate::xml::{XmlConfig, XmlReader};
     use crate::{ErrorKind, Position, Step};
 
-    type Run = (Vec<(OwnedEvent, EventMeta)>, Option<(ErrorKind, Position)>);
+    /// The events, the error, and `position()` after the last event.
+    type Run = (
+        Vec<(OwnedEvent, EventMeta)>,
+        Option<(ErrorKind, Position)>,
+        Position,
+    );
 
     /// The events of `xml` from `visit`, which reads whole documents
     /// here, or from `next`, which never does.
@@ -859,7 +917,8 @@ mod tests {
             })
             .map(|_| ())
         };
-        (out, result.err().map(|e| (e.kind(), e.position())))
+        let error = result.err().map(|e| (e.kind(), e.position()));
+        (out, error, r.position())
     }
 
     /// Whether this module reads `xml` without leaving it to
@@ -891,9 +950,11 @@ mod tests {
                 let at = pull.0.iter().zip(&visit.0).position(|(a, b)| a != b);
                 panic!(
                     "{name}: first difference at event {at:?}\n\
-                     pull:  {:?}\nvisit: {:?}",
+                     pull:  {:?}\nvisit: {:?}\nends: {:?} {:?}",
                     at.map(|i| &pull.0[i]).or(pull.0.get(visit.0.len())),
                     at.map(|i| &visit.0[i]).or(visit.0.get(pull.0.len())),
+                    pull.2,
+                    visit.2,
                 );
             }
         }
@@ -925,7 +986,50 @@ mod tests {
             m.position.byte = 0;
         }
         assert_eq!(pull.0.len(), visit.0.len());
+        assert_eq!(pull.2, visit.2);
+        assert_eq!(visit.2.byte, xml.len() as u64);
         assert!(pull == visit);
+    }
+
+    /// Rebinding one prefix to many URIs adds a local name per URI to
+    /// the session, so the names budget counts URIs too: the document
+    /// is left to `XmlReader`, which stops at `max_names` exactly.
+    #[test]
+    fn rebound_prefixes_stay_within_max_names() {
+        let mut xml = alloc::string::String::from("<r>");
+        for i in 0..33000 {
+            xml += &alloc::format!("<p:x xmlns:p='urn:{i}'/>");
+        }
+        xml += "</r>";
+        assert!(!whole(xml.as_bytes()));
+        let (pull, visit) = (
+            run(xml.as_bytes(), XmlConfig::new(), true),
+            run(xml.as_bytes(), XmlConfig::new(), false),
+        );
+        assert_eq!(pull.1.map(|e| e.0), Some(ErrorKind::Limit));
+        assert!(pull == visit);
+    }
+
+    /// A callback error poisons the reader: visiting again sends
+    /// nothing and fails.
+    #[test]
+    fn visit_after_a_callback_error_fails() {
+        let strings = GlobalStrings::new(GlobalConfig::new()).unwrap();
+        let set = GrammarSet::schemaless();
+        let g = set.attach(&strings).unwrap();
+        let xml = b"<root>\n<a/>\n</root>";
+        let mut r: XmlReader =
+            XmlReader::from_slice(XmlConfig::new(), &g, xml);
+        let stop = |_: &crate::Event<'_>, _: &EventMeta| {
+            Err(crate::Error::new(ErrorKind::Arg, "stop"))
+        };
+        assert_eq!(r.visit(stop).unwrap_err().kind(), ErrorKind::Arg);
+        let mut calls = 0;
+        let again = r.visit(|_, _| {
+            calls += 1;
+            Ok(())
+        });
+        assert_eq!((again.unwrap_err().kind(), calls), (ErrorKind::State, 0));
     }
 
     #[test]

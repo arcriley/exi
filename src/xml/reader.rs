@@ -796,6 +796,8 @@ impl<'g, const N: usize> XmlReader<'g, N> {
                 self.started = true;
                 self.phase = XPhase::Done;
                 self.events = t.events;
+                self.bytes = bytes;
+                (self.line, self.col) = t.end();
                 return Ok(crate::Status::End);
             }
             skip = t.delivered;
@@ -1933,7 +1935,10 @@ impl<'g, const N: usize> XmlReader<'g, N> {
     /// [`from_slice`](Self::from_slice) and none of it has been read:
     /// what `whole::Events` may read instead, and its length in bytes.
     fn whole_text(&self) -> Option<(&'g str, u64)> {
-        if self.started || self.cur != 0 || !whole::within(&self.cfg.limits)
+        if self.poisoned
+            || self.started
+            || self.cur != 0
+            || !whole::within(&self.cfg.limits)
         {
             return None;
         }

@@ -76,10 +76,9 @@
 //! grammar then continues with that type's grammar from its state 0.
 //! The value of `xsi:nil` is a Boolean.
 //!
-//! **TypeEmpty** of a type is its attribute states (0 to `content − 1`)
-//! with only their AT productions, each followed by an EE production,
-//! and a final state holding only EE. (To be confirmed against a
-//! fixture before this module is marked done.)
+//! **TypeEmpty** keeps the attribute productions and replaces the
+//! content choices with EE. Required attributes must still precede EE
+//! (see the `nil-required` fixtures).
 //!
 //! Without `strict`, EXI adds undeclared productions to every state;
 //! that is `ErrorKind::Unsupported` in this build.

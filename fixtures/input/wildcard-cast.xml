@@ -1,0 +1,1 @@
+<t:root xmlns:t="urn:test" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><a xsi:type="xs:integer">123</a><a xsi:type="xs:boolean">true</a><a>text</a></t:root>

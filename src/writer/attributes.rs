@@ -22,10 +22,11 @@ use crate::name::Name;
 use crate::value::{OwnedValue, Value};
 use crate::{ErrorKind, NameId, OwnedName, Result};
 
-pub(super) fn attr_order(name: Name<'_>) -> (u8, &str, &str) {
+pub(super) fn attr_order(name: Name<'_>, sort_names: bool) -> (u8, &str, &str) {
     let priority = match (name.uri(), name.local_name()) {
         (XSI_NS, "type") => 0,
         (XSI_NS, "nil") => 1,
+        _ if !sort_names => return (2, "", ""),
         _ => 2,
     };
     (priority, name.local_name(), name.uri())
@@ -35,6 +36,7 @@ impl<S: Sink> Writer<'_, S> {
     fn resolve_qname(&self, text: &str) -> Option<OwnedName> {
         let text = text.trim();
         let (prefix, local) = match text.split_once(':') {
+            Some(("", _)) => return None,
             Some((p, l)) => (p, l),
             None => ("", text),
         };
@@ -61,8 +63,12 @@ impl<S: Sink> Writer<'_, S> {
                 )
                 .find(|(p, _)| *p == prefix)
                 .map(|(_, u)| u)
-                .or(if prefix.is_empty() { Some("") } else { None })?,
+                .unwrap_or(""),
         };
+        // EXI §8.4.3 keeps an unbound prefix in the local name.
+        if uri.is_empty() && !prefix.is_empty() {
+            return Some(OwnedName::new("", text));
+        }
         let n = OwnedName::new(uri, local);
         Some(if prefix.is_empty() { n } else { n.with_prefix(prefix) })
     }
@@ -75,7 +81,7 @@ impl<S: Sink> Writer<'_, S> {
             _ => {
                 let text = engine::lexical_string(v)?;
                 self.resolve_qname(&text).map(OwnedValue::QName).ok_or_else(
-                    || unencodable("xsi:type value with an undeclared prefix"),
+                    || unencodable("xsi:type needs a QName value"),
                 )
             }
         }
@@ -107,17 +113,11 @@ impl<S: Sink> Writer<'_, S> {
             }
             _ => engine::prepare(self.st.schema, slot, v)?,
         };
-        let ty = if slot == Slot::TypeName {
-            let Prepared::QName(uri, local, _) = &prepared else {
-                return Err(err(ErrorKind::Internal, "QName expected"));
-            };
-            Some(self.st.strict_xsi_type(
-                uri,
-                local,
-                ErrorKind::Unencodable,
-            )?)
-        } else {
-            None
+        let ty = match &prepared {
+            Prepared::QName(uri, local, _) => self.st.xsi_type(
+                slot, uri, local, ErrorKind::Unencodable,
+            )?,
+            _ => None,
         };
         Ok((slot, prepared, ty))
     }
@@ -243,7 +243,7 @@ impl<S: Sink> Writer<'_, S> {
                 )?;
                 self.st.on_xsi_nil(b)
             }
-            Slot::TypeName => {
+            Slot::TypeName | Slot::QName => {
                 engine::emit_value(
                     &mut self.enc,
                     &mut self.tables,
@@ -251,28 +251,7 @@ impl<S: Sink> Writer<'_, S> {
                     &prepared,
                     prefixes,
                 )?;
-                self.st.on_xsi_type(Some(ty.ok_or_else(|| {
-                    err(ErrorKind::Internal, "type expected")
-                })?))
-            }
-            Slot::QName
-                if t == Terminal::AT(engine::XSI_TYPE)
-                    && self.st.deviates(code.code) =>
-            {
-                engine::emit_value(
-                    &mut self.enc,
-                    &mut self.tables,
-                    id,
-                    &prepared,
-                    prefixes,
-                )?;
-                let named = match (&prepared, self.st.schema) {
-                    (Prepared::QName(uri, local, _), Some(s)) => {
-                        s.type_named(uri, local)
-                    }
-                    _ => None,
-                };
-                self.st.on_xsi_type(named)
+                self.st.on_xsi_type(t, code.code, ty)
             }
             // A lexical xsi:type is a string, but still part of the
             // structure.
@@ -451,14 +430,10 @@ impl<S: Sink> Writer<'_, S> {
             self.unmarked =
                 (!marked).then(|| (el_prefix.into(), (*name.uri).into()));
         }
-        // Schema-informed streams sort attributes, undeclared elements'
-        // too (EXIficient does; any order is valid in built-in
-        // grammars).
-        if self.st.schema.is_some() || self.cfg.canonical {
-            p.attrs.sort_by(|(a, _), (b, _)| {
-                attr_order(a.as_name()).cmp(&attr_order(b.as_name()))
-            });
-        }
+        let sort_names = self.st.schema.is_some() || self.cfg.canonical;
+        p.attrs.sort_by(|(a, _), (b, _)| {
+            attr_order(a.as_name(), sort_names).cmp(&attr_order(b.as_name(), sort_names))
+        });
         for (n, v) in &p.attrs {
             self.write_attr(n.as_name(), &v.as_value())?;
         }

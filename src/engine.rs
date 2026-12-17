@@ -70,6 +70,18 @@ pub(crate) const XSI_TYPE: NameId = NameId { uri: 2, local: 1 };
 
 type Map<K, V> = HashMap<K, V, FxBuildHasher>;
 
+/// TypeEmpty keeps the attribute productions. Only a state that
+/// could start content can end the element instead.
+fn empty_type(prods: &[IProd], tag: bool) -> impl Iterator<Item = Terminal> {
+    let n = prods.partition_point(|p| {
+        tag && matches!(p.term, Terminal::AT(_) | Terminal::AtUri(_) | Terminal::AtAny)
+    });
+    prods[..n]
+        .iter()
+        .map(|p| p.term)
+        .chain((n < prods.len() || !tag).then_some(Terminal::EE))
+}
+
 /// A code table from full codes, keeping the productions the options
 /// keep.
 fn pruned(full: &[(Terminal, EventCode)], keep: Keep) -> CodeTable {
@@ -178,8 +190,8 @@ pub(crate) enum FrameKind {
     Builtin { grammar: usize, content: bool },
     /// State `state` of type `ty`. `tag`: in the start tag, which ends
     /// at the first event that is not an attribute. `fresh`: in the
-    /// first start tag (state 0, entered by SE or xsi:type and left by
-    /// no production but its own attribute loops), where xsi:type
+    /// first start tag (state 0, entered by SE or non-strict xsi:type
+    /// and kept by its own attribute loops), where xsi:type
     /// and xsi:nil are allowed. `empty`: xsi:nil was true, the grammar
     /// is TypeEmpty.
     ///
@@ -624,9 +636,7 @@ impl<'g> State<'g> {
                 }
                 if empty {
                     return Ok(self.cached(key, || {
-                        let attrs = td.states[state as usize].iter().map(|p| p.term)
-                            .filter(|t| tag && matches!(t, Terminal::AT(_) | Terminal::AtUri(_) | Terminal::AtAny));
-                        CodeTable::flat(attrs.chain(core::iter::once(Terminal::EE)))
+                        CodeTable::flat(empty_type(&td.states[state as usize], tag))
                     }));
                 }
                 let prods = &td.states[state as usize];
@@ -710,24 +720,7 @@ impl<'g> State<'g> {
         let prods = &td.states[state as usize];
         let start = tag;
         let first_level: Vec<Terminal> = if empty {
-            let mut v: Vec<Terminal> = if start {
-                prods
-                    .iter()
-                    .map(|p| p.term)
-                    .filter(|t| {
-                        matches!(
-                            t,
-                            Terminal::AT(_)
-                                | Terminal::AtUri(_)
-                                | Terminal::AtAny
-                        )
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            v.push(Terminal::EE);
-            v
+            empty_type(prods, start).collect()
         } else {
             prods.iter().map(|p| p.term).collect()
         };
@@ -1136,14 +1129,18 @@ impl<'g> State<'g> {
         self.follow_value(prod.next, true)
     }
 
-    /// Checks the strict xsi:type cast. Readers report a grammar error
+    /// Resolves xsi:type and checks strict casts. Readers report a grammar error
     /// and writers report an event they cannot encode.
-    pub fn strict_xsi_type(
+    pub fn xsi_type(
         &self,
+        slot: Slot,
         uri: &str,
         local: &str,
         kind: ErrorKind,
-    ) -> Result<TypeId> {
+    ) -> Result<Option<TypeId>> {
+        if slot == Slot::QName {
+            return Ok(self.schema.and_then(|s| s.type_named(uri, local)));
+        }
         let schema = self.schema.ok_or_else(|| internal("no schema"))?;
         let ty = schema.type_named(uri, local).ok_or_else(|| {
             err(kind, "xsi:type names no type of the schema")
@@ -1159,25 +1156,34 @@ impl<'g> State<'g> {
                 "xsi:type names a type that does not derive from the element's type",
             ));
         }
-        Ok(ty)
+        Ok(Some(ty))
     }
 
-    /// xsi:type naming type `ty`: its grammar starts, in its first
-    /// start tag. `None`: a name with no type in the schema (only
-    /// without strict), and nothing changes.
-    pub fn on_xsi_type(&mut self, ty: Option<TypeId>) -> Result<()> {
-        match self.stack.last_mut().map(|f| &mut f.kind) {
-            Some(FrameKind::Informed { ty: t, state, tag, fresh, .. }) => {
-                if let Some(ty) = ty {
-                    *t = ty;
-                    *state = 0;
-                    *tag = true;
-                    *fresh = true;
-                }
-                Ok(())
-            }
-            _ => Err(internal("xsi:type outside an informed element")),
+    /// A built-in grammar learns the attribute even when its value
+    /// selects a schema type for the rest of this element.
+    pub fn on_xsi_type(
+        &mut self,
+        term: Terminal,
+        code: EventCode,
+        ty: Option<TypeId>,
+    ) -> Result<()> {
+        if matches!(self.stack.last().map(|f| f.kind), Some(FrameKind::Builtin { .. })) {
+            self.on_at(term, code, XSI_TYPE)?;
         }
+        let Some(ty) = ty else { return Ok(()) };
+        let f = self.stack.last_mut()
+            .ok_or_else(|| internal("xsi:type outside an element"))?;
+        let nillable = matches!(f.kind, FrameKind::Informed { nillable: true, .. });
+        f.kind = FrameKind::Informed {
+            ty,
+            state: 0,
+            tag: true,
+            // A strict cast consumes the start tag's xsi:type choice.
+            fresh: !self.opts.strict(),
+            empty: false,
+            nillable,
+        };
+        Ok(())
     }
 
     /// Strict xsi:nil.

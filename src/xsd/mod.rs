@@ -706,9 +706,6 @@ impl<'s> Compiler<'s> {
                 None => any,
             };
             self.b.derives(t, base);
-            if node.is("simpleType") && node.child("union").is_some() {
-                self.b.castable(t);
-            }
         }
         while let Some((k, t)) = self.pending.pop() {
             let states = self.states_of(&k)?;
@@ -984,6 +981,10 @@ impl<'s> Compiler<'s> {
                 TypeKey::Named(u, l) => self.simple_named(u, l)?,
                 TypeKey::Anon(..) => self.simple_node(d, node)?,
             };
+            // Anonymous restrictions of unions also admit xsi:type.
+            if self.info(st).union {
+                self.b.castable(self.types[k]);
+            }
             return Ok(simple_states(st));
         }
         let parts = self.parts_of(k)?;
@@ -1229,16 +1230,19 @@ impl<'s> Compiler<'s> {
         match c.attr("namespace").map(str::trim).unwrap_or("##any") {
             "##any" | "##other" => Wild::Any,
             list => {
-                let mut v: Vec<String> = list
+                // SE(uri:*) codes follow schema order. AT(uri:*) codes
+                // are sorted separately in sort_prods.
+                let mut seen = BTreeSet::new();
+                let v = list
                     .split_whitespace()
                     .map(|u| match u {
-                        "##local" => String::new(),
-                        "##targetNamespace" => tns.clone(),
-                        u => u.to_string(),
+                        "##local" => "",
+                        "##targetNamespace" => tns.as_str(),
+                        u => u,
                     })
+                    .filter(|&u| seen.insert(u))
+                    .map(String::from)
                     .collect();
-                v.sort();
-                v.dedup();
                 Wild::List(v)
             }
         }

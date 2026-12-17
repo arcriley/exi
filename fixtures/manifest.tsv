@@ -25,6 +25,15 @@ prefixes	byte,prefixes	prefixes.xml	-
 no-prefixes	byte	prefixes.xml	-
 comments-pis	byte,comments,pis	comments-pis.xml	-
 reading-strict	byte,strict	reading.xml	reading.xsd
+wildcard	byte,strict	wildcard.xml	wildcard.xsd
+wildcard-cast	byte	wildcard-cast.xml	wildcard.xsd
+wildcard-cast-pre	pre	wildcard-cast.xml	wildcard.xsd
+union-pattern	byte,strict	union-pattern.xml	union-pattern.xsd
+union-pattern-lexical	byte,strict,lexical	union-pattern.xml	union-pattern.xsd
+cast-date	byte,strict	cast-date.xml	casts.xsd
+date	byte,strict	date.xml	casts.xsd
+nil-required	byte,strict	nil-required.xml	casts.xsd
+nil-required-loose	bit	nil-required.xml	casts.xsd
 reading-undeclared-root	byte,strict	reading-undeclared-root.xml	reading.xsd
 nil-strict	byte,strict	nil.xml	nil.xsd
 types-strict	byte,strict	types.xml	types.xsd

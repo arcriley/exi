@@ -39,8 +39,8 @@ fn boolean_charset() -> Box<[char]> {
 
 /// The restricted character set a lexical value of `ty` is coded with
 /// (EXI 7.1.10 and Table 7-2): the representation's, the item type's
-/// for a list, the base type's for an enumeration; for strings, the set
-/// a pattern gives, if any. Sorted, as charsets are.
+/// for a list, the base type's for an enumeration. EXIficient writes
+/// lexical strings without the pattern's restricted character set.
 fn lexical_charset(schema: &Schema, ty: SimpleTypeId) -> Option<Box<[char]>> {
     const WS: &str = "\t\n\r ";
     let set = |chars: &str| -> Option<Box<[char]>> {
@@ -49,7 +49,7 @@ fn lexical_charset(schema: &Schema, ty: SimpleTypeId) -> Option<Box<[char]>> {
         Some(v.into_boxed_slice())
     };
     match schema.rep(ty) {
-        Representation::String { charset } => charset.clone(),
+        Representation::String { .. } => None,
         Representation::Boolean { .. } => set("01aeflrstu"),
         Representation::Integer(_) => set("+-0123456789"),
         Representation::Decimal => set("+-.0123456789"),
@@ -579,7 +579,8 @@ pub(crate) enum Prepared<'a> {
     BoolPattern(bool, bool),
     Int(i64),
     UInt(u64),
-    BigUInt(String),
+    /// The sign bit is absent for an Unsigned Integer.
+    BigInt { sign: Option<bool>, digits: String },
     Bounded(i64, i64, i64),
     Decimal(crate::Decimal),
     Float(crate::Float),
@@ -598,7 +599,7 @@ impl Prepared<'_> {
             Self::BoolPattern(b, d) => Prepared::BoolPattern(b, d),
             Self::Int(i) => Prepared::Int(i),
             Self::UInt(i) => Prepared::UInt(i),
-            Self::BigUInt(s) => Prepared::BigUInt(s),
+            Self::BigInt { sign, digits } => Prepared::BigInt { sign, digits },
             Self::Bounded(i, lo, hi) => Prepared::Bounded(i, lo, hi),
             Self::Decimal(d) => Prepared::Decimal(d),
             Self::Float(f) => Prepared::Float(f),
@@ -725,16 +726,16 @@ fn prepare_typed<'a>(
                     Ok(Prepared::UInt(i as u64))
                 }
                 (IntegerRep::Unsigned, Err((false, digits))) => {
-                    Ok(Prepared::BigUInt(digits))
+                    Ok(Prepared::BigInt { sign: None, digits })
+                }
+                (IntegerRep::Signed, Err((negative, digits))) => {
+                    Ok(Prepared::BigInt { sign: Some(negative), digits })
                 }
                 (IntegerRep::Bounded { min, max }, Ok(i))
                     if (*min..=*max).contains(&i) =>
                 {
                     Ok(Prepared::Bounded(i, *min, *max))
                 }
-                (IntegerRep::Signed, Err(_)) => bad(
-                    "integer outside i64 (not supported for signed types yet)",
-                ),
                 _ => bad("integer outside the type's range"),
             }
         }
@@ -798,7 +799,7 @@ fn prepare_typed<'a>(
             }
             Ok(Prepared::List(out))
         }
-        Representation::Enumeration { values, .. } => {
+        Representation::Enumeration { values, base } => {
             let n = values.len() as u32;
             match v {
                 Value::Enum { ordinal, .. } if *ordinal < n => {
@@ -809,13 +810,40 @@ fn prepare_typed<'a>(
                     let s = s.trim_matches(|c| {
                         matches!(c, ' ' | '\t' | '\n' | '\r')
                     });
-                    match values.iter().position(|x| &**x == s) {
+                    let ordinal = values.iter().position(|x| &**x == s)
+                        .or_else(|| enum_value(schema.rep(*base), values, s));
+                    match ordinal {
                         Some(i) => Ok(Prepared::Enum(i as u32, n)),
                         None => bad("not one of the enumerated values"),
                     }
                 }
             }
         }
+    }
+}
+
+// Different lexical forms can name the same enumeration value.
+fn enum_value(
+    base: &Representation,
+    values: &[Box<str>],
+    s: &str,
+) -> Option<usize> {
+    fn find<T: PartialEq>(
+        values: &[Box<str>],
+        s: &str,
+        parse: impl Fn(&str) -> Option<T>,
+    ) -> Option<usize> {
+        let v = parse(s)?;
+        values.iter().position(|x| parse(x).is_some_and(|t| t == v))
+    }
+    match base {
+        Representation::Integer(_) => find(values, s, lexical::parse_int),
+        Representation::Float => find(values, s, lexical::parse_float),
+        Representation::Decimal => find(values, s, lexical::parse_decimal),
+        Representation::Boolean { .. } => {
+            find(values, s, |s| lexical::parse_bool(s).map(|(b, _)| b))
+        }
+        _ => None,
     }
 }
 
@@ -866,7 +894,9 @@ fn emit_typed<E: Encoder>(e: &mut E, ch: Channel, v: &Prepared) -> Result<()> {
         }
         Prepared::Int(i) => write_int(e, ch, *i),
         Prepared::UInt(u) => write_uint(e, ch, *u),
-        Prepared::BigUInt(digits) => write_uint_digits(e, ch, digits),
+        Prepared::BigInt { sign, digits } => {
+            write_integer_digits(e, ch, *sign, digits)
+        }
         Prepared::Bounded(i, min, max) => write_bounded(e, ch, *i, *min, *max),
         Prepared::Decimal(d) => write_decimal(e, ch, d),
         Prepared::Float(f) => write_float(e, ch, *f),

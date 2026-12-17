@@ -266,12 +266,34 @@ pub fn write_uint_digits<E: Encoder>(
     ch: Channel,
     digits: &str,
 ) -> Result<()> {
+    write_integer_digits(e, ch, None, digits)
+}
+
+pub(crate) fn write_integer_digits<E: Encoder>(
+    e: &mut E,
+    ch: Channel,
+    sign: Option<bool>,
+    digits: &str,
+) -> Result<()> {
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return Err(err(ErrorKind::Value, "not a string of decimal digits"));
     }
+    let mut num: Vec<u8> = digits.bytes().map(|b| b - b'0').collect();
+    if let Some(negative) = sign {
+        write_bool(e, ch, negative)?;
+        if negative {
+            // As in write_int, the magnitude of a negative is |v| - 1.
+            for d in num.iter_mut().rev() {
+                if *d != 0 {
+                    *d -= 1;
+                    break;
+                }
+                *d = 9;
+            }
+        }
+    }
     // Repeated division by 128 gives the groups, least significant
     // first.
-    let mut num: Vec<u8> = digits.bytes().map(|b| b - b'0').collect();
     let mut next = Vec::with_capacity(num.len());
     let mut groups = Vec::new();
     loop {

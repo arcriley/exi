@@ -25,7 +25,7 @@
 //!    events, `xsi:type`, `xsi:nil`, then the other attributes. Under
 //!    schema-informed grammars the declared attributes are sorted by
 //!    local name, then URI; callers need not sort. Schema-less streams
-//!    keep the order given.
+//!    keep the order of the remaining attributes.
 //! 3. **Events the options do not keep are dropped** without error:
 //!    comments without `Preserve.comments`, and so on (see
 //!    [`crate::event`]).
@@ -1709,13 +1709,15 @@ impl<'g, S: Sink> Writer<'g, S> {
         }
 
         self.commit()?;
-        let sort = self.st.schema.is_some()
-            && !attrs.is_sorted_by_key(|(n, _)| attributes::attr_order(*n));
+        let sort_names = self.st.schema.is_some();
+        let sort = !attrs.is_sorted_by_key(|(n, _)| {
+            attributes::attr_order(*n, sort_names)
+        });
         if sort {
             self.tag_order.clear();
             self.tag_order.extend(0..attrs.len());
             self.tag_order.sort_unstable_by_key(|&i| {
-                (attributes::attr_order(attrs[i].0), i)
+                (attributes::attr_order(attrs[i].0, sort_names), i)
             });
         }
         for i in 0..attrs.len() {

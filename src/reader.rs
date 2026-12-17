@@ -582,13 +582,7 @@ impl Session<'_> {
                             })?;
                         self.st.on_xsi_nil(b)?;
                     }
-                    // Non-strict xsi:type changes the grammar only
-                    // when it names a type of the schema.
-                    Some(Slot::TypeName | Slot::QName)
-                        if dec.slot == Some(Slot::TypeName)
-                            || (term == Terminal::AT(engine::XSI_TYPE)
-                                && self.st.deviates(code)) =>
-                    {
+                    Some(slot @ (Slot::TypeName | Slot::QName)) => {
                         let DVal::QName(tid, _) = dec.value else {
                             return Err(err(
                                 ErrorKind::Internal,
@@ -600,19 +594,10 @@ impl Session<'_> {
                             .tables
                             .local_str(tid.uri, tid.local)
                             .unwrap_or("");
-                        let ty = if dec.slot == Some(Slot::TypeName) {
-                            Some(self.st.strict_xsi_type(
-                                uri,
-                                local,
-                                ErrorKind::Grammar,
-                            )?)
-                        } else {
-                            let schema = self.st.schema.ok_or_else(|| {
-                                err(ErrorKind::Internal, "no schema")
-                            })?;
-                            schema.type_named(uri, local)
-                        };
-                        self.st.on_xsi_type(ty)?;
+                        let ty = self.st.xsi_type(
+                            slot, uri, local, ErrorKind::Grammar,
+                        )?;
+                        self.st.on_xsi_type(term, code, ty)?;
                     }
                     _ => self.st.on_at(term, code, id)?,
                 }

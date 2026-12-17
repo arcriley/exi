@@ -1,0 +1,16 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:complexType name="extendedDate">
+    <xs:simpleContent>
+      <xs:extension base="xs:date"><xs:attribute name="note"/></xs:extension>
+    </xs:simpleContent>
+  </xs:complexType>
+  <xs:element name="d" type="xs:date"/>
+  <xs:element name="any"/>
+  <xs:element name="n" nillable="true">
+    <xs:complexType>
+      <xs:sequence><xs:element name="child"/></xs:sequence>
+      <xs:attribute name="a" use="required"/>
+      <xs:attribute name="b"/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

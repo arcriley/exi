@@ -358,7 +358,8 @@ fn decode(g: &Grammars<'_>, c: &Case, exi: &[u8]) -> Result<Vec<OwnedEvent>> {
 /// - the suite's inputs have changed line ends since 2013 (EXIficient
 ///   saw `\n\n` where the files now give `\n`), so runs of newlines in
 ///   text count as one;
-/// - a float is its value (EXIficient keeps `4.000` as 4000E-3);
+/// - a float, including a list item, is its value (EXIficient keeps
+///   `4.000` as 4000E-3);
 /// - text that a dropped comment or PI split is one text (EXIficient's
 ///   SAX parser joined it);
 /// - a DOCTYPE is its name and ids: EXIficient left the internal subset
@@ -381,16 +382,18 @@ fn normalize(evs: Vec<OwnedEvent>) -> Vec<OwnedEvent> {
     }
     let evs = joined;
     use exi::OwnedValue;
-    let float = |v: OwnedValue| match v {
-        OwnedValue::Float(mut f) if f.mantissa != 0 => {
-            while f.mantissa % 10 == 0 {
-                f.mantissa /= 10;
-                f.exponent += 1;
+    fn normalize_float(v: &mut OwnedValue) {
+        match v {
+            OwnedValue::Float(f) if f.mantissa != 0 && f.is_finite() => {
+                while f.mantissa % 10 == 0 && f.exponent < exi::Float::MAX_EXPONENT {
+                    f.mantissa /= 10;
+                    f.exponent += 1;
+                }
             }
-            OwnedValue::Float(f)
+            OwnedValue::List(items) => items.iter_mut().for_each(normalize_float),
+            _ => {}
         }
-        v => v,
-    };
+    }
     let newlines = |v: OwnedValue| match v {
         OwnedValue::Str(s) if s.contains("\n\n") => {
             let mut t = String::with_capacity(s.len());
@@ -413,10 +416,14 @@ fn normalize(evs: Vec<OwnedEvent>) -> Vec<OwnedEvent> {
             _ => true,
         })
         .map(|e| match e {
-            OwnedEvent::Characters(v) => {
-                OwnedEvent::Characters(newlines(float(v)))
+            OwnedEvent::Characters(mut v) => {
+                normalize_float(&mut v);
+                OwnedEvent::Characters(newlines(v))
             }
-            OwnedEvent::Attribute(n, v) => OwnedEvent::Attribute(n, float(v)),
+            OwnedEvent::Attribute(n, mut v) => {
+                normalize_float(&mut v);
+                OwnedEvent::Attribute(n, v)
+            }
             OwnedEvent::Doctype { name, public_id, system_id, .. } => {
                 OwnedEvent::Doctype {
                     name,

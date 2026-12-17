@@ -521,6 +521,51 @@ fn lexical_values_survive() {
     );
 }
 
+#[test]
+fn builtin_xsi_attributes_precede_the_others() -> exi::Result<()> {
+    let xsi = "http://www.w3.org/2001/XMLSchema-instance";
+    let set = GrammarSet::schemaless();
+    let strings = GlobalStrings::new(GlobalConfig::new())?;
+    let g = set.attach(&strings)?;
+    let opts = byte().build()?;
+    let write = |whole| -> exi::Result<Vec<u8>> {
+        let mut w = Writer::new(Vec::new(), WriterConfig::new(opts.clone(), &g))?;
+        let attrs = [
+            (exi::Name::local("z"), exi::Value::Str("1")),
+            (exi::Name::new(xsi, "nil"), exi::Value::Str("false")),
+            (exi::Name::local("a"), exi::Value::Str("2")),
+            (exi::Name::new(xsi, "type"), exi::Value::Str("missing:t")),
+        ];
+        if whole {
+            w.write_tag(exi::Name::local("r"), &[], &attrs)?;
+        } else {
+            w.start_element("r")?;
+            for (name, value) in attrs {
+                w.attribute(name, value)?;
+            }
+        }
+        w.end_element()?;
+        w.end_document()?;
+        Ok(w.into_sink())
+    };
+    let bytes = write(true)?;
+    assert_eq!(bytes, write(false)?);
+    let mut r: Reader = Reader::new(ReaderConfig::new(&g))?;
+    r.feed(&bytes);
+    r.end_input();
+    let mut attrs = Vec::new();
+    while let Step::Event(e, _) = r.next()? {
+        if let OwnedEvent::Attribute(name, value) = e.to_owned() {
+            if name.as_name().is(xsi, "type") {
+                assert_eq!(value, OwnedValue::QName(OwnedName::new("", "missing:t")));
+            }
+            attrs.push(name.as_name().local_name().to_owned());
+        }
+    }
+    assert_eq!(attrs, ["type", "nil", "z", "a"]);
+    Ok(())
+}
+
 /// Schema-less streams write `xsi:type` as a QName, so a value that is
 /// not one is refused (found by fuzzing: `"p:a b"` was written with the
 /// local name `a b`).

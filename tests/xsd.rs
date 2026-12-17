@@ -486,6 +486,42 @@ fn element_and_attribute_forms() {
     assert!(qualified.name_id("urn:f", "a").is_some());
 }
 
+#[test]
+fn enumeration_matches_the_base_value() {
+    for (base, facet, equivalent, different) in [
+        ("integer", "0", "-0", "2"),
+        ("int", "+01", "1", "10"),
+        ("float", "1.0", "1.000", "1.01"),
+        ("double", "1", "1.0e0", "9223372036854775808"),
+        ("decimal", "1.00", "+01", "1.001"),
+        ("boolean", "true", "1", "2"),
+        ("string", "1", "1", "+1"),
+    ] {
+        let first = if base == "boolean" { "false" } else { "3" };
+        let set = compile("", &format!(
+            r#"<xs:element name="n"><xs:simpleType><xs:restriction base="xs:{base}">
+                <xs:enumeration value="{first}"/><xs:enumeration value="{facet}"/>
+               </xs:restriction></xs:simpleType></xs:element>"#
+        )).unwrap();
+        let strings = GlobalStrings::new(GlobalConfig::new()).unwrap();
+        let g = set.attach(&strings).unwrap();
+        let write = |s| encode(&g, &format!("<n>{s}</n>"));
+        assert_eq!(write(equivalent).unwrap(), write(facet).unwrap(), "{base}");
+        assert_eq!(kind(write(different)), ErrorKind::Unencodable, "{base}");
+    }
+}
+
+#[test]
+fn signed_integers_beyond_i64() {
+    let set = compile("", r#"<xs:element name="n" type="xs:integer"/>"#).unwrap();
+    check(&set, &[
+        ("<n>9223372036854775808</n>", true),
+        ("<n>-9223372036854775809</n>", true),
+        ("<n>-100000000000000000000000</n>", true),
+        ("<n>-68168168468468435168168468468468846</n>", true),
+    ]);
+}
+
 #[cfg(feature = "exig")]
 #[test]
 fn enumerations_on_special_bases() {

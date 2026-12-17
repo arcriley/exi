@@ -111,9 +111,7 @@ pub(crate) fn parse_float(s: &str) -> Option<Float> {
         _ => {}
     }
     let (num, exp) = match s.find(['e', 'E']) {
-        Some(i) => {
-            (&s[..i], s[i + 1..].trim_start_matches('+').parse::<i64>().ok()?)
-        }
+        Some(i) => (&s[..i], s[i + 1..].parse::<i64>().ok()?),
         None => (s, 0),
     };
     let (neg, body) = match num.as_bytes().first()? {
@@ -128,31 +126,25 @@ pub(crate) fn parse_float(s: &str) -> Option<Float> {
     {
         return None;
     }
-    let mut all: String = [int, frac].concat();
-    let mut exp = exp - frac.len() as i64;
-    let trimmed = all.trim_start_matches('0').len();
-    all.drain(..all.len() - trimmed);
-    if all.is_empty() {
+    // Strip trailing zeros before checking the signed EXI mantissa.
+    // Rounding a long mantissa would change the value on the wire.
+    let digits = int.bytes().chain(frac.bytes());
+    let zeros = digits.clone().rev().take_while(|&b| b == b'0').count();
+    let len = int.len() + frac.len() - zeros;
+    if len == 0 {
         return Some(Float { mantissa: 0, exponent: 0 });
     }
-    while all.ends_with('0') {
-        all.pop();
-        exp += 1;
-    }
-    // Keep at most 18 digits: the mantissa is an i64. Extra digits are
-    // dropped (rounded toward zero), as a binary double carries no more
-    // precision than that anyway.
-    while all.len() > 18 {
-        all.pop();
-        exp += 1;
-    }
-    let m: i64 = all.parse().ok()?;
+    let exp = exp.checked_add(zeros as i64 - frac.len() as i64)?;
+    let m = digits.take(len).try_fold(0i64, |m, b| {
+        let d = i64::from(b - b'0');
+        m.checked_mul(10)?.checked_add(if neg { -d } else { d })
+    })?;
     if !(Float::MIN_EXPONENT as i64..=Float::MAX_EXPONENT as i64)
         .contains(&exp)
     {
         return None;
     }
-    Some(Float { mantissa: if neg { -m } else { m }, exponent: exp as i16 })
+    Some(Float { mantissa: m, exponent: exp as i16 })
 }
 
 fn num<T: core::str::FromStr>(s: &str, len: usize) -> Option<T> {
@@ -350,6 +342,23 @@ pub(crate) fn list_items(s: &str) -> impl Iterator<Item = &str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn float_mantissas_are_exact() {
+        for m in [i64::MIN, i64::MIN + 1, i64::MAX] {
+            let s = alloc::format!("{m}.00E+0");
+            assert_eq!(parse_float(&s), Some(Float { mantissa: m, exponent: 0 }));
+        }
+        for s in [
+            "9223372036854775808",
+            "-9223372036854775809",
+            "1.2e-9223372036854775808",
+            "10e9223372036854775807",
+            "1e++1",
+        ] {
+            assert_eq!(parse_float(s), None, "{s}");
+        }
+    }
 
     /// Text from anywhere (an inferred schema tries every value against
     /// every type) never panics a parser: non-ASCII characters at every

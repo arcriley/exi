@@ -6,6 +6,21 @@ rust-version = "1.87"
 license = "MIT OR Apache-2.0"
 description = "W3C EXI 1.0 (libexi)"
 repository = "https://github.com/arcriley/exi"
+# What the library needs to build and document itself. The tests,
+# fixtures, benchmarks, fuzz targets and Python packaging stay in the
+# repository.
+include = [
+    "/src/**",
+    "/include/**",
+    "/schemas/exig-1.xsd",
+    "/schemas/xhtml5-1.exig",
+    "/schemas/xhtml5-1.xsd",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/EXIG.md",
+    "/LICENSE-APACHE",
+    "/LICENSE-MIT",
+]
 
 [lib]
 crate-type = ["rlib"]

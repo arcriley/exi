@@ -165,3 +165,27 @@ def test_unbound_method_checks_receiver_type():
         document.documentElement.setAttributeNode(document)
     with pytest.raises(TypeError):
         dom.getDOMImplementation().createDocument(None, "root", document)
+
+
+def test_removed_nodes_stay_usable():
+    # As in minidom, a removed node keeps its value.
+    doc = dom.parseString('<r xmlns:p="urn:p" a="1" b="2" p:c="3"/>')
+    r = doc.documentElement
+    a = r.getAttributeNode("a")
+    r.removeAttribute("a")
+    assert a.value == "1"
+    c = r.getAttributeNodeNS("urn:p", "c")
+    r.removeAttributeNS("urn:p", "c")
+    assert c.value == "3"
+    b = r.getAttributeNode("b")
+    removed = r.attributes.removeNamedItemNS(None, "b")
+    assert b.value == removed.value == "2"
+    assert not r.hasAttributes()
+
+    doc = dom.parseString("<r>x</r>")
+    r = doc.documentElement
+    empty = r.appendChild(doc.createTextNode(""))
+    y = r.appendChild(doc.createTextNode("y"))
+    r.normalize()
+    assert r.firstChild.data == "xy"
+    assert (empty.data, y.data) == ("", "y")

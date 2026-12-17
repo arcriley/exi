@@ -509,6 +509,8 @@ unsafe extern "C" fn node_clone(
     }
 }
 
+/// Merged and empty Text nodes are unlinked, not freed: Python may
+/// still hold them.
 fn normalize_rec(doc: &mut crate::dom::Document<'static>, node: NodeId) {
     let kids: Vec<NodeId> = doc.children(node).collect();
     let mut prev_text: Option<(NodeId, String)> = None;
@@ -517,13 +519,13 @@ fn normalize_rec(doc: &mut crate::dom::Document<'static>, node: NodeId) {
             NodeKind::Text => {
                 let text = doc.content(k);
                 if text.is_empty() {
-                    doc.remove(k);
+                    doc.unlink(k);
                     continue;
                 }
                 if let Some((pid, ref mut acc)) = prev_text {
                     acc.push_str(&text);
                     let _ = doc.set_content(pid, acc);
-                    doc.remove(k);
+                    doc.unlink(k);
                 } else {
                     prev_text = Some((k, text));
                 }

@@ -461,24 +461,17 @@ unsafe extern "C" fn nnm_remove_named_ns(
             );
         };
         let st = &*handle.cast::<NamedNodeMapState>();
-        let detached = {
-            let mut inner = st.doc.borrow_mut();
-            let Some(id) =
-                inner.doc().attribute_node(st.element, (uri, local))
-            else {
-                return raise_dom_err(
-                    &DOMException::NotFoundErr::TYPE_DEF,
-                    "attribute not found",
-                );
-            };
-            let val = inner.doc().content(id);
-            inner.doc_mut().remove_attribute(st.element, (uri, local));
-            inner.doc_mut().new_attribute((uri, local), &val)
+        let mut inner = st.doc.borrow_mut();
+        let Some(id) = inner.doc().attribute_node(st.element, (uri, local))
+        else {
+            return raise_dom_err(
+                &DOMException::NotFoundErr::TYPE_DEF,
+                "attribute not found",
+            );
         };
-        match detached {
-            Ok(d) => ExiPyResult::ok(wrap_node(st.doc.clone(), d)),
-            Err(e) => super::inner::dom_err_from_exi(e),
-        }
+        inner.doc_mut().unlink(id);
+        drop(inner);
+        ExiPyResult::ok(wrap_node(st.doc.clone(), id))
     }
 }
 

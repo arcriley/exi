@@ -294,7 +294,8 @@ unsafe extern "C" fn elem_remove_attr(
         let h = &*handle.cast::<DomNodeHandle>();
         let mut inner = h.doc.borrow_mut();
         if let Some(a) = find_attr_qname(inner.doc(), h.node, name) {
-            inner.doc_mut().remove(a);
+            // Unlinked, not freed: a Python Attr may still hold it.
+            inner.doc_mut().unlink(a);
         }
         ExiPyResult::ok_none()
     }
@@ -439,7 +440,10 @@ unsafe extern "C" fn elem_remove_attr_ns(
             );
         };
         let h = &*handle.cast::<DomNodeHandle>();
-        h.doc.borrow_mut().doc_mut().remove_attribute(h.node, (uri, local));
+        let mut inner = h.doc.borrow_mut();
+        if let Some(a) = inner.doc().attribute_node(h.node, (uri, local)) {
+            inner.doc_mut().unlink(a);
+        }
         ExiPyResult::ok_none()
     }
 }

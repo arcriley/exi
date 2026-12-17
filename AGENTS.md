@@ -66,7 +66,7 @@ works, how the code is laid out, how to build and test it, the decisions already
 | `src/grammar/` | Built-in and schema-informed grammars, `.exig` reading and writing, code-table cache |
 | `src/strings.rs`, `src/strings/hash.rs`, `src/tables.rs` | Global string pool and per-stream string tables |
 | `src/lexical.rs`, `src/value.rs` | Lexical forms and typed values |
-| `src/xml/` | The XML 1.0 text reader and writer (libexi has its own parser on purpose); `scan.rs` holds the SSE2/SWAR byte scanners |
+| `src/xml/` | The XML 1.0 text reader and writer (libexi has its own parser on purpose); `whole.rs` reads whole documents in one loop for the DOM and `visit`; `scan.rs` holds the SSE2/SWAR byte scanners |
 | `src/xsd/` | XSD compiler (feature `xsd`) |
 | `src/infer.rs` | Schemas learned from example documents (feature `infer`) |
 | `src/html/` | HTML pipeline and the XHTML5 profile (features `html`, `html5ever`, `xhtml5`) |

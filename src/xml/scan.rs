@@ -99,7 +99,6 @@ fn find_any_portable<const N: usize>(s: &[u8], set: [u8; N]) -> usize {
 }
 
 /// How many bytes of `s` are `b`.
-#[cfg_attr(not(feature = "dom"), allow(dead_code))] // dom::parse counts
 #[inline]
 pub(crate) fn count(s: &[u8], b: u8) -> usize {
     #[cfg_attr(not(target_arch = "x86_64"), allow(unused_mut))]
@@ -124,7 +123,6 @@ pub(crate) fn count(s: &[u8], b: u8) -> usize {
 }
 
 /// The portable part of [`count`], from `i`.
-#[cfg_attr(not(feature = "dom"), allow(dead_code))] // dom::parse counts
 fn count_from(s: &[u8], mut i: usize, b: u8) -> usize {
     let mut n = 0;
     while i + 8 <= s.len() {

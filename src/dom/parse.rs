@@ -22,7 +22,7 @@ use super::raw::*;
 use super::{Document, XmlParseOptions, append_raw};
 use crate::strings::{GlobalStrings, StrId, Uri};
 use crate::xml::reader::XML_NS;
-use crate::xml::whole::{self, Qname, Target};
+use crate::xml::whole::{self, Lines, Qname, Target};
 
 /// The ids the tree stores for a name.
 #[derive(Clone, Copy)]
@@ -44,6 +44,8 @@ struct Tree<'s, 'g> {
     prefixes: Vec<(&'s str, u32)>,
     /// The last attribute of the newest element.
     last: *mut RawAttr,
+    /// The text, for line numbers when they are counted.
+    lines: Option<(&'s str, Lines)>,
 }
 
 /// The document `xml` as `XmlReader` with comments, PIs and the DOCTYPE
@@ -64,12 +66,13 @@ pub(super) fn parse<'g>(
         xml_ns: None,
         prefixes: Vec::new(),
         last: ptr::null_mut(),
+        lines: opts.lines.then(|| (&s[..], Lines::new())),
     };
     let opts = whole::Options {
         ignore_blanks: opts.ignore_blanks,
         comments: opts.comments,
         pis: opts.pis,
-        lines: opts.lines,
+        split_text: false,
         limits: opts.limits,
     };
     whole::read(&s, opts, &mut t)?;
@@ -124,8 +127,12 @@ impl<'s> Target<'s> for Tree<'s, '_> {
         &mut self,
         parent: Option<*mut RawNode>,
         name: &Qname<'s, Ids>,
-        line: u32,
+        at: usize,
     ) -> Option<*mut RawNode> {
+        let line = match &mut self.lines {
+            Some((s, lines)) => lines.line(s, at),
+            None => 0,
+        };
         // As `DocumentBuilder::start_ev` makes it.
         let p = self.doc.alloc_node(EXI_ELEMENT_NODE);
         let el = p as *mut RawNode;
@@ -225,7 +232,12 @@ impl<'s> Target<'s> for Tree<'s, '_> {
     }
 
     #[inline]
-    fn text(&mut self, el: *mut RawNode, text: &str) -> Option<()> {
+    fn tag_done(&mut self, _: *mut RawNode, _: bool) -> Option<()> {
+        Some(())
+    }
+
+    #[inline]
+    fn text(&mut self, el: *mut RawNode, text: &str, _: usize) -> Option<()> {
         let tp = self.doc.alloc_text_raw(text);
         // SAFETY: a new text node under the open element.
         unsafe { append_raw(el.cast(), tp) };
@@ -233,7 +245,7 @@ impl<'s> Target<'s> for Tree<'s, '_> {
     }
 
     #[inline]
-    fn end(&mut self, _: *mut RawNode) -> Option<()> {
+    fn end(&mut self, _: *mut RawNode, _: usize) -> Option<()> {
         Some(())
     }
 
@@ -241,6 +253,7 @@ impl<'s> Target<'s> for Tree<'s, '_> {
         &mut self,
         parent: Option<*mut RawNode>,
         text: &str,
+        _: usize,
     ) -> Option<()> {
         let n = self.doc.new_comment(text);
         self.place(parent, n);
@@ -252,6 +265,7 @@ impl<'s> Target<'s> for Tree<'s, '_> {
         parent: Option<*mut RawNode>,
         target: &str,
         data: &str,
+        _: usize,
     ) -> Option<()> {
         let n = self.doc.new_pi(target, data);
         self.place(parent, n);

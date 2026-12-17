@@ -928,6 +928,10 @@ impl<'g> Document<'g> {
         xml: &[u8],
         opts: &XmlParseOptions,
     ) -> Result<Self> {
+        // The tree keeps global ids, which do not depend on grammars.
+        if let Some(doc) = super::parse::parse(g.strings(), xml, opts) {
+            return Ok(doc);
+        }
         let mut b =
             DocumentBuilder::new(g.strings()).ignore_blanks(opts.ignore_blanks);
         b.doc.reserve_for_xml(xml);

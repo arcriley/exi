@@ -126,6 +126,36 @@ keeps its state in the reader and passes each token through `prepare`,
 in one loop with its state in local variables. Small changes to the
 reader will not close a gap of that kind.
 
+So the direct parser became the reader for whole documents. Its loop
+moved to `xml/whole.rs`, generic over a `Target`: the tree is one
+target, events for `XmlReader::visit` the other. `visit` on a reader
+from `from_slice` reads the document there; for anything it leaves to
+the streaming reader (a DOCTYPE, non-ASCII names, an error), the
+streaming reader reads the document again and skips the events already
+delivered. A test requires the same events and positions from both
+readers over the fixtures and the W3C test documents (561 of 588 are
+read whole). XML events no longer carry session `NameId`s, and names
+from whole documents carry no `GlobalName` either.
+
+`cargo bench --bench sax`, new case `slice` (`visit` over `from_slice`),
+in ms, against the commit before:
+
+| Document | Before | After | Change | expat | libxml2 |
+|---|---:|---:|---:|---:|---:|
+| logo-1k | 0.015 | 0.007 | −53% | 0.015 | 0.010 |
+| orders-64k | 0.495 | 0.335 | −32% | 0.642 | 0.440 |
+| svg-64k | 0.227 | 0.190 | −16% | 0.395 | 0.295 |
+| orders-1m | 7.81 | 5.28 | −32% | 10.38 | 7.08 |
+| svg-1m | 3.34 | 2.85 | −14% | 5.97 | 4.44 |
+| orders-16m | 127.3 | 86.4 | −32% | 170.6 | 112.9 |
+
+Schema inference reads its documents this way too: `infer orders` went
+from 26.4 to 22.1 ms and `infer svg` from 11.9 to 11.0 ms. The DOM is
+unchanged. `transcode` from XML still uses `next`, so XML to EXI is
+unchanged; overriding `XmlReader`'s `drain` with `visit` would speed it
+up, but `visit` poisons the reader when the sink fails, and the default
+`drain` does not.
+
 ### EXI: libexi against EXIficient
 
 The same EXI streams and options. Each timed run creates a reader and
@@ -259,9 +289,8 @@ three times bit-packed decoding toward the cost of inflating.
 1. E3: small, measured, and every `transcode` user gains. Done.
 2. The compact block queue: the largest remaining multiple, contained
    in `reader.rs` and `reader/blocks.rs`.
-3. Make SAX as fast as `dom/parse.rs`, then delete `dom/parse.rs`.
-   Parsing in place is done. Next come names, start tags and event
-   delivery.
+3. Make SAX as fast as `dom/parse.rs`. Done: both now use
+   `xml/whole.rs`.
 4. E4, or a browser build with one coding, once the browser features
    are chosen.
 5. Name resolution and value interning, after measuring again.

@@ -10,7 +10,9 @@
 //! Event-parsing speed of libexi's Layer 1 `XmlReader` against system
 //! `expat` (namespace-aware) and `libxml2` (SAX2), all feeding handlers that
 //! only count what they see. No tree is built. `libexi` uses transcode,
-//! `visit` uses XmlReader::visit with the same counter.
+//! `visit` uses XmlReader::visit with the same counter, both fed in
+//! pieces. `slice` uses `visit` on a whole document from
+//! `XmlReader::from_slice`.
 //!
 //!     cargo bench --bench sax --features std,xml
 //!     cargo bench --bench sax --features std,xml -- --quick
@@ -331,6 +333,16 @@ fn exi_run<const VISIT: bool>(g: &exi::grammar::Grammars<'_>, xml: &[u8]) -> Cou
     }
 }
 
+/// `visit` over a whole document from `XmlReader::from_slice`, as the C
+/// parsers get it.
+fn exi_slice(g: &exi::grammar::Grammars<'_>, xml: &[u8]) -> Counts {
+    let cfg = XmlConfig::new().report_comments(false).report_pis(false);
+    let mut r: XmlReader = XmlReader::from_slice(cfg, g, xml);
+    let mut c = Counts::default();
+    r.visit(|ev, _| c.event(ev)).unwrap();
+    c
+}
+
 struct Timing {
     warmup: Duration,
     window: Duration,
@@ -437,6 +449,7 @@ fn main() {
         let mut parsers: Vec<(&str, Run)> = vec![
             ("libexi", Box::new(|| exi_run::<false>(&g, xml))),
             ("visit", Box::new(|| exi_run::<true>(&g, xml))),
+            ("slice", Box::new(|| exi_slice(&g, xml))),
         ];
         if let Some(e) = &expat {
             parsers.push(("expat", Box::new(move || e.run(xml))));

@@ -41,7 +41,11 @@ use rustc_hash::FxBuildHasher;
 use super::chars::{is_ncname, is_space};
 use super::reader::{self, AttrSpan, Cur, XML_NS, XMLNS_NS};
 use super::scan;
-use crate::Limits;
+use crate::error::Position;
+use crate::event::{Event, EventMeta, NsDecl};
+use crate::name::Name;
+use crate::value::{Value, ValueFlags};
+use crate::{Error, Limits, Result};
 
 /// Stop short of the session tables' `max_names`, so a document that
 /// might reach it is left to `XmlReader`, which applies it exactly.
@@ -62,12 +66,13 @@ pub(crate) trait Target<'s> {
     /// A name met for the first time.
     fn name(&mut self, prefix: &'s str, local: &'s str) -> Option<Self::Name>;
     /// A new element under `parent`, or the document for `None`, before
-    /// its namespace is known. `line` is 0 unless lines are counted.
+    /// its namespace is known. Offsets `at` are where in the text a
+    /// thing begins.
     fn element(
         &mut self,
         parent: Option<Self::El>,
         name: &Qname<'s, Self::Name>,
-        line: u32,
+        at: usize,
     ) -> Option<Self::El>;
     /// A declaration on `el`; `prefix` is `""` for the default.
     fn declare(
@@ -92,25 +97,76 @@ pub(crate) trait Target<'s> {
         ns: Option<Self::Ns>,
         value: &str,
     ) -> Option<()>;
-    fn text(&mut self, el: Self::El, text: &str) -> Option<()>;
-    fn end(&mut self, el: Self::El) -> Option<()>;
-    fn comment(&mut self, parent: Option<Self::El>, text: &str) -> Option<()>;
+    /// The start tag of `el` is read; an empty element ends here too.
+    fn tag_done(&mut self, el: Self::El, empty: bool) -> Option<()>;
+    fn text(&mut self, el: Self::El, text: &str, at: usize) -> Option<()>;
+    /// The end tag of `el`.
+    fn end(&mut self, el: Self::El, at: usize) -> Option<()>;
+    fn comment(
+        &mut self,
+        parent: Option<Self::El>,
+        text: &str,
+        at: usize,
+    ) -> Option<()>;
     fn pi(
         &mut self,
         parent: Option<Self::El>,
         target: &str,
         data: &str,
+        at: usize,
     ) -> Option<()>;
 }
 
-/// How to read: the options `XmlParseOptions` gives.
+/// Line and column numbers (from 1) of offsets that only grow.
+pub(crate) struct Lines {
+    line: u32,
+    column: u32,
+    /// Text before this offset is counted.
+    counted: usize,
+}
+
+impl Lines {
+    pub(crate) fn new() -> Self {
+        Lines { line: 1, column: 1, counted: 0 }
+    }
+
+    /// The line of offset `at`, without its column.
+    #[cfg_attr(not(feature = "dom"), allow(dead_code))] // for trees
+    pub(crate) fn line(&mut self, s: &str, at: usize) -> u32 {
+        self.line +=
+            scan::count(&s.as_bytes()[self.counted..at], b'\n') as u32;
+        self.counted = at;
+        self.line
+    }
+
+    /// The line and column of offset `at`. Columns count characters, so
+    /// each UTF-8 leading byte starts one.
+    pub(crate) fn line_column(&mut self, s: &str, at: usize) -> (u32, u32) {
+        let b = &s.as_bytes()[self.counted..at];
+        let chars =
+            |b: &[u8]| b.iter().filter(|&&c| c & 0xc0 != 0x80).count() as u32;
+        match b.iter().rposition(|&c| c == b'\n') {
+            Some(i) => {
+                self.line += scan::count(&b[..=i], b'\n') as u32;
+                self.column = 1 + chars(&b[i + 1..]);
+            }
+            None => self.column += chars(b),
+        }
+        self.counted = at;
+        (self.line, self.column)
+    }
+}
+
+/// How to read.
 #[derive(Clone, Copy)]
 pub(crate) struct Options {
     pub(crate) ignore_blanks: bool,
-    /// Keep comments and PIs; count lines.
+    /// Keep comments and PIs.
     pub(crate) comments: bool,
     pub(crate) pis: bool,
-    pub(crate) lines: bool,
+    /// End text at comments and PIs that are not kept, as
+    /// `XmlReader`'s events do. A tree joins the text around them.
+    pub(crate) split_text: bool,
     pub(crate) limits: Limits,
 }
 
@@ -118,8 +174,10 @@ pub(crate) struct Options {
 #[derive(Clone, Copy)]
 pub(crate) struct Qname<'s, N> {
     pub(crate) prefix: &'s str,
-    #[allow(dead_code)] // for the event target
     pub(crate) local: &'s str,
+    /// What the target made of it.
+    #[cfg_attr(not(feature = "dom"), allow(dead_code))]
+    // events need none
     pub(crate) t: N,
 }
 
@@ -142,16 +200,12 @@ struct Open<'s, E> {
 
 /// The text of `xml` to read here: UTF-8 without a byte order mark,
 /// with line ends normalized, or `None` to leave it to `XmlReader`.
+#[cfg_attr(not(feature = "dom"), allow(dead_code))] // for trees
 pub(crate) fn text<'a>(
     xml: &'a [u8],
     limits: &Limits,
 ) -> Option<Cow<'a, str>> {
-    // Only the session tables account for names shared across
-    // namespaces.
-    if limits.get_max_names() < Limits::new().get_max_names()
-        || limits.get_max_string_table_bytes()
-            < Limits::new().get_max_string_table_bytes()
-    {
+    if !within(limits) {
         return None;
     }
     let xml = xml.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(xml);
@@ -164,6 +218,15 @@ pub(crate) fn text<'a>(
     })
 }
 
+/// Whether `limits` leave the names of a document to this reader.
+pub(crate) fn within(limits: &Limits) -> bool {
+    // Only the session tables account for names shared across
+    // namespaces.
+    limits.get_max_names() >= Limits::new().get_max_names()
+        && limits.get_max_string_table_bytes()
+            >= Limits::new().get_max_string_table_bytes()
+}
+
 /// Reads the document `s`, from [`text`], into `t`.
 pub(crate) fn read<'s, T: Target<'s>>(
     s: &'s str,
@@ -174,8 +237,6 @@ pub(crate) fn read<'s, T: Target<'s>>(
         cur: Cur { s, i: 0 },
         t,
         opts,
-        line: 1,
-        counted: 0,
         stack: Vec::new(),
         scopes: Vec::new(),
         names: HashMap::default(),
@@ -184,6 +245,7 @@ pub(crate) fn read<'s, T: Target<'s>>(
         expanded: Vec::new(),
         run: "",
         text: String::new(),
+        text_at: 0,
         root_seen: false,
     }
     .document()
@@ -193,9 +255,6 @@ struct Parser<'s, 't, T: Target<'s>> {
     cur: Cur<'s>,
     t: &'t mut T,
     opts: Options,
-    line: u32,
-    /// Input before this offset is counted in `line`.
-    counted: usize,
     stack: Vec<Open<'s, T::El>>,
     scopes: Vec<Scope<'s, T::Ns>>,
     names: HashMap<&'s [u8], Qname<'s, T::Name>, FxBuildHasher>,
@@ -206,22 +265,12 @@ struct Parser<'s, 't, T: Target<'s>> {
     /// Ordinary text stays in the input. Coalesced runs use `text`.
     run: &'s str,
     text: String,
+    /// Where the text in `run` and `text` begins.
+    text_at: usize,
     root_seen: bool,
 }
 
 impl<'s, T: Target<'s>> Parser<'s, '_, T> {
-    /// The line offset `at` is on (counting from 1). Offsets only grow,
-    /// so each byte is counted once.
-    fn line_at(&mut self, at: usize) -> u32 {
-        if !self.opts.lines {
-            return 0;
-        }
-        let n = scan::count(&self.cur.s.as_bytes()[self.counted..at], b'\n');
-        self.line += n as u32;
-        self.counted = at;
-        self.line
-    }
-
     fn parent(&self) -> Option<T::El> {
         self.stack.last().map(|o| o.el)
     }
@@ -249,6 +298,7 @@ impl<'s, T: Target<'s>> Parser<'s, '_, T> {
             }
             match self.cur.s.as_bytes().get(self.cur.i)? {
                 b'/' => {
+                    let at = self.cur.i - 1;
                     self.cur.i += 1;
                     let open = self.stack.last()?;
                     if !self.cur.eat(open.name) {
@@ -261,9 +311,10 @@ impl<'s, T: Target<'s>> Parser<'s, '_, T> {
                     self.flush()?;
                     let open = self.stack.pop()?;
                     self.scopes.truncate(open.scopes);
-                    self.t.end(open.el)?;
+                    self.t.end(open.el, at)?;
                 }
                 b'?' => {
+                    let at = self.cur.i - 1;
                     self.cur.i += 1;
                     let body = self.cur.until("?>")?;
                     let end = body.find(is_space).unwrap_or(body.len());
@@ -275,10 +326,13 @@ impl<'s, T: Target<'s>> Parser<'s, '_, T> {
                     if self.opts.pis {
                         self.flush()?;
                         let data = body[end..].trim_start_matches(is_space);
-                        self.t.pi(self.parent(), target, data)?;
+                        self.t.pi(self.parent(), target, data, at)?;
+                    } else if self.opts.split_text {
+                        self.flush()?;
                     }
                 }
                 b'!' => {
+                    let at = self.cur.i - 1;
                     if self.cur.eat("!--") {
                         let text = self.cur.until("--")?;
                         if !self.cur.eat(">") {
@@ -286,13 +340,15 @@ impl<'s, T: Target<'s>> Parser<'s, '_, T> {
                         }
                         if self.opts.comments {
                             self.flush()?;
-                            self.t.comment(self.parent(), text)?;
+                            self.t.comment(self.parent(), text, at)?;
+                        } else if self.opts.split_text {
+                            self.flush()?;
                         }
                     } else if !self.stack.is_empty()
                         && self.cur.eat("![CDATA[")
                     {
                         let data = self.cur.until("]]>")?;
-                        self.append(data)?;
+                        self.append(data, at)?;
                     } else {
                         return None;
                     }
@@ -347,8 +403,7 @@ impl<'s, T: Target<'s>> Parser<'s, '_, T> {
         {
             return None;
         }
-        let line = self.line_at(tag_at);
-        let el = self.t.element(self.parent(), &name, line)?;
+        let el = self.t.element(self.parent(), &name, tag_at)?;
         let scopes = self.scopes.len();
         // Declarations, in order.
         for k in 0..n {
@@ -420,9 +475,9 @@ impl<'s, T: Target<'s>> Parser<'s, '_, T> {
             )?;
             self.t.attribute(el, &aname, ns, v)?;
         }
+        self.t.tag_done(el, empty)?;
         if empty {
             self.scopes.truncate(scopes);
-            self.t.end(el)?;
         } else {
             self.stack.push(Open { el, name: q, scopes });
         }
@@ -434,12 +489,16 @@ impl<'s, T: Target<'s>> Parser<'s, '_, T> {
     fn content(&mut self) -> Option<()> {
         loop {
             let rest = self.cur.rest();
+            let at = self.cur.i;
             let n = scan::find_any(rest.as_bytes(), *b"<&]");
             self.cur.i += n;
-            self.append(&rest[..n])?;
+            self.append(&rest[..n], at)?;
             match rest.as_bytes().get(n)? {
                 b'<' => return Some(()),
                 b'&' => {
+                    if self.run.is_empty() && self.text.is_empty() {
+                        self.text_at = self.cur.i;
+                    }
                     self.cur.i += 1;
                     let body = self.cur.until(";")?;
                     let c = reader::reference_char(body).ok()??;
@@ -455,16 +514,17 @@ impl<'s, T: Target<'s>> Parser<'s, '_, T> {
                 _ if rest[n..].starts_with("]]>") => return None,
                 _ => {
                     self.cur.i += 1;
-                    self.append("]")?;
+                    self.append("]", self.cur.i - 1)?;
                 }
             }
         }
     }
 
     #[inline]
-    fn append(&mut self, s: &'s str) -> Option<()> {
+    fn append(&mut self, s: &'s str, at: usize) -> Option<()> {
         if self.run.is_empty() && self.text.is_empty() {
             self.run = s;
+            self.text_at = at;
         } else {
             self.text.push_str(self.run);
             self.run = "";
@@ -483,7 +543,7 @@ impl<'s, T: Target<'s>> Parser<'s, '_, T> {
         let text = if self.run.is_empty() { &self.text[..] } else { self.run };
         if !self.opts.ignore_blanks || !text.chars().all(is_space) {
             let el = self.stack.last().expect("text inside element").el;
-            self.t.text(el, text)?;
+            self.t.text(el, text, self.text_at)?;
         }
         self.run = "";
         self.text.clear();
@@ -504,4 +564,427 @@ fn value_of<'a>(
         reader::normalize_attribute(raw, buf, limits).ok()?
     };
     (value.len() as u64 <= limits.get_max_value_chars()).then_some(value)
+}
+
+/// Events as [`XmlReader::visit`](super::XmlReader::visit) gives them,
+/// with the same positions. A start tag is held until it is read
+/// whole, so an error never splits one.
+pub(crate) struct Events<'s, F> {
+    s: &'s str,
+    visit: F,
+    /// Events handed to `visit`.
+    pub(crate) delivered: u64,
+    /// The `event` of positions, counted as `XmlReader` counts it: the
+    /// events of a start tag share one position.
+    pub(crate) events: u64,
+    /// The `byte` of positions: all of the input, read at once.
+    byte: u64,
+    lines: Lines,
+    depth: u32,
+    /// Names of open elements, for their end tags.
+    open: Vec<Name<'s>>,
+    /// The start tag being read: where, its prefix and local name, its
+    /// URI, declarations and attributes.
+    tag_at: usize,
+    tag: (&'s str, &'s str),
+    tag_uri: &'s str,
+    decls: Vec<(&'s str, &'s str)>,
+    attrs: Vec<(Name<'s>, Val<'s>)>,
+    /// Attribute values that are not in the text as they are.
+    vals: String,
+    /// What `visit` returned, when it failed.
+    pub(crate) error: Option<Error>,
+}
+
+/// An attribute value: in the text, or a span of `vals`.
+#[derive(Clone, Copy)]
+enum Val<'s> {
+    In(&'s str),
+    Own(usize, usize),
+}
+
+fn xname<'s>(prefix: &'s str, local: &'s str, uri: &'s str) -> Name<'s> {
+    let n = Name::new(uri, local);
+    if prefix.is_empty() { n } else { n.with_prefix(prefix) }
+}
+
+impl<'s, F: FnMut(&Event<'_>, &EventMeta) -> Result<()>> Events<'s, F> {
+    /// Events of the text `s` of an input of `byte` bytes.
+    pub(crate) fn new(s: &'s str, byte: u64, visit: F) -> Self {
+        Events {
+            s,
+            visit,
+            delivered: 0,
+            events: 0,
+            byte,
+            lines: Lines::new(),
+            depth: 0,
+            open: Vec::new(),
+            tag_at: 0,
+            tag: ("", ""),
+            tag_uri: "",
+            decls: Vec::new(),
+            attrs: Vec::new(),
+            vals: String::new(),
+            error: None,
+        }
+    }
+
+    /// Reads all of `s`, from the start of the document to its end.
+    pub(crate) fn read(&mut self, opts: Options) -> Option<()> {
+        self.one(&Event::StartDocument, 0, 0)?;
+        read(self.s, opts, self)?;
+        self.one(&Event::EndDocument, self.s.len(), 0)
+    }
+
+    fn meta(&mut self, at: usize, depth: u32) -> EventMeta {
+        let (line, column) = self.lines.line_column(self.s, at);
+        EventMeta {
+            depth,
+            position: Position {
+                byte: self.byte,
+                bit: 0,
+                event: self.events,
+                line,
+                column,
+            },
+            flags: ValueFlags::empty(),
+        }
+    }
+
+    fn send(&mut self, ev: &Event<'_>, meta: &EventMeta) -> Option<()> {
+        match (self.visit)(ev, meta) {
+            Ok(()) => {
+                self.delivered += 1;
+                Some(())
+            }
+            Err(e) => {
+                self.error = Some(e);
+                None
+            }
+        }
+    }
+
+    /// An event with a position of its own.
+    fn one(&mut self, ev: &Event<'_>, at: usize, depth: u32) -> Option<()> {
+        let meta = self.meta(at, depth);
+        self.send(ev, &meta)?;
+        self.events += 1;
+        Some(())
+    }
+
+    /// `v` as a slice of the text, if it is one.
+    fn within(&self, v: &str) -> Option<&'s str> {
+        if v.is_empty() {
+            return Some("");
+        }
+        let at = (v.as_ptr() as usize).checked_sub(self.s.as_ptr() as usize)?;
+        self.s.get(at..at + v.len()).filter(|t| t.as_ptr() == v.as_ptr())
+    }
+}
+
+impl<'s, F: FnMut(&Event<'_>, &EventMeta) -> Result<()>> Target<'s>
+    for Events<'s, F>
+{
+    type Name = ();
+    type El = ();
+    /// The URI.
+    type Ns = &'s str;
+    /// URI and local name.
+    type Key = (&'s str, &'s str);
+
+    fn name(&mut self, _: &'s str, _: &'s str) -> Option<()> {
+        Some(())
+    }
+
+    fn element(
+        &mut self,
+        _: Option<()>,
+        name: &Qname<'s, ()>,
+        at: usize,
+    ) -> Option<()> {
+        self.tag_at = at;
+        self.tag = (name.prefix, name.local);
+        self.decls.clear();
+        self.attrs.clear();
+        self.vals.clear();
+        Some(())
+    }
+
+    fn declare(
+        &mut self,
+        _: (),
+        prefix: &'s str,
+        uri: &str,
+    ) -> Option<&'s str> {
+        // A URI with references is rare: leave it to `XmlReader`.
+        let uri = self.within(uri)?;
+        self.decls.push((prefix, uri));
+        Some(uri)
+    }
+
+    fn element_ns(&mut self, _: (), ns: Option<&'s str>) {
+        self.tag_uri = ns.unwrap_or("");
+    }
+
+    fn xml_ns(&mut self) -> Option<&'s str> {
+        Some(XML_NS)
+    }
+
+    fn key(&self, name: &Qname<'s, ()>, ns: Option<&'s str>) -> Self::Key {
+        (ns.unwrap_or(""), name.local)
+    }
+
+    fn attribute(
+        &mut self,
+        _: (),
+        name: &Qname<'s, ()>,
+        ns: Option<&'s str>,
+        value: &str,
+    ) -> Option<()> {
+        let v = match self.within(value) {
+            Some(v) => Val::In(v),
+            None => {
+                let a = self.vals.len();
+                self.vals.push_str(value);
+                Val::Own(a, self.vals.len())
+            }
+        };
+        let name = xname(name.prefix, name.local, ns.unwrap_or(""));
+        self.attrs.push((name, v));
+        Some(())
+    }
+
+    fn tag_done(&mut self, _: (), empty: bool) -> Option<()> {
+        self.depth += 1;
+        let meta = self.meta(self.tag_at, self.depth);
+        let (prefix, local) = self.tag;
+        let name = xname(prefix, local, self.tag_uri);
+        self.send(&Event::StartElement(name), &meta)?;
+        let decls = core::mem::take(&mut self.decls);
+        let attrs = core::mem::take(&mut self.attrs);
+        let vals = core::mem::take(&mut self.vals);
+        let sent = (|| {
+            for &(p, uri) in &decls {
+                let local_element_ns = p == prefix && uri == self.tag_uri;
+                let d = NsDecl { prefix: p, uri, local_element_ns };
+                self.send(&Event::Namespace(d), &meta)?;
+            }
+            for &(n, v) in &attrs {
+                let v = match v {
+                    Val::In(v) => v,
+                    Val::Own(a, b) => &vals[a..b],
+                };
+                self.send(&Event::Attribute(n, Value::Str(v)), &meta)?;
+            }
+            Some(())
+        })();
+        self.events += 1 + (decls.len() + attrs.len()) as u64;
+        (self.decls, self.attrs, self.vals) = (decls, attrs, vals);
+        sent?;
+        if empty {
+            // As `XmlReader`: the end shares the start's position.
+            self.depth -= 1;
+            let meta = EventMeta { depth: self.depth, ..meta };
+            self.send(&Event::EndElement(name), &meta)?;
+            self.events += 1;
+        } else {
+            self.open.push(name);
+        }
+        Some(())
+    }
+
+    fn text(&mut self, _: (), text: &str, at: usize) -> Option<()> {
+        self.one(&Event::Characters(Value::Str(text)), at, self.depth)
+    }
+
+    fn end(&mut self, _: (), at: usize) -> Option<()> {
+        let name = self.open.pop()?;
+        self.depth -= 1;
+        self.one(&Event::EndElement(name), at, self.depth)
+    }
+
+    fn comment(&mut self, _: Option<()>, text: &str, at: usize) -> Option<()> {
+        self.one(&Event::Comment(text), at, self.depth)
+    }
+
+    fn pi(
+        &mut self,
+        _: Option<()>,
+        target: &str,
+        data: &str,
+        at: usize,
+    ) -> Option<()> {
+        self.one(
+            &Event::ProcessingInstruction { target, data },
+            at,
+            self.depth,
+        )
+    }
+}
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    use alloc::string::ToString;
+    use alloc::vec::Vec;
+
+    use crate::event::{EventMeta, OwnedEvent};
+    use crate::grammar::GrammarSet;
+    use crate::strings::{GlobalConfig, GlobalStrings};
+    use crate::xml::{XmlConfig, XmlReader};
+    use crate::{ErrorKind, Position, Step};
+
+    type Run = (Vec<(OwnedEvent, EventMeta)>, Option<(ErrorKind, Position)>);
+
+    /// The events of `xml` from `visit`, which reads whole documents
+    /// here, or from `next`, which never does.
+    fn run(xml: &[u8], cfg: XmlConfig, pull: bool) -> Run {
+        let strings = GlobalStrings::new(GlobalConfig::new()).unwrap();
+        let set = GrammarSet::schemaless();
+        let g = set.attach(&strings).unwrap();
+        let mut r: XmlReader = XmlReader::from_slice(cfg, &g, xml);
+        let mut out = Vec::new();
+        let result = if pull {
+            loop {
+                match r.next() {
+                    Ok(Step::Event(e, m)) => out.push((e.to_owned(), m)),
+                    Ok(_) => break Ok(()),
+                    Err(e) => break Err(e),
+                }
+            }
+        } else {
+            r.visit(|e, m| {
+                out.push((e.to_owned(), *m));
+                Ok(())
+            })
+            .map(|_| ())
+        };
+        (out, result.err().map(|e| (e.kind(), e.position())))
+    }
+
+    /// Whether this module reads `xml` without leaving it to
+    /// `XmlReader`.
+    fn whole(xml: &[u8]) -> bool {
+        let Some(s) = super::text(xml, &crate::Limits::new()) else {
+            return false;
+        };
+        let opts = super::Options {
+            ignore_blanks: false,
+            comments: true,
+            pis: true,
+            split_text: true,
+            limits: crate::Limits::new(),
+        };
+        let mut t = super::Events::new(&s, 0, |_: &_, _: &_| Ok(()));
+        t.read(opts).is_some()
+    }
+
+    fn same(name: &str, xml: &[u8]) {
+        for cfg in [
+            XmlConfig::new(),
+            XmlConfig::new().report_comments(false).report_pis(false),
+            XmlConfig::new().report_doctype(true),
+        ] {
+            let (pull, visit) =
+                (run(xml, cfg.clone(), true), run(xml, cfg, false));
+            if pull != visit {
+                let at = pull.0.iter().zip(&visit.0).position(|(a, b)| a != b);
+                panic!(
+                    "{name}: first difference at event {at:?}\n\
+                     pull:  {:?}\nvisit: {:?}",
+                    at.map(|i| &pull.0[i]).or(pull.0.get(visit.0.len())),
+                    at.map(|i| &visit.0[i]).or(visit.0.get(pull.0.len())),
+                );
+            }
+        }
+    }
+
+    /// A document longer than one token is not borrowed by
+    /// `from_slice`, but is still read here. Only `byte` differs: here
+    /// it is the whole input, there the input read so far.
+    #[test]
+    fn long_documents_match_except_byte() {
+        let mut xml = alloc::string::String::from("<r xmlns:p='urn:p'>");
+        for i in 0..4000 {
+            xml += &alloc::format!(
+                "<p:e a='{i}' b='x&amp;y'>t\u{e9}xt {i}</p:e>\n"
+            );
+        }
+        xml += "</r>";
+        let limits = crate::Limits::new()
+            .max_value_chars(1000)
+            .max_expanded_bytes(1000);
+        assert!(xml.len() > 4 * 1000 + 1000 + (1 << 16));
+        assert!(whole(xml.as_bytes()));
+        let cfg = XmlConfig::new().limits(limits);
+        let (mut pull, mut visit) = (
+            run(xml.as_bytes(), cfg.clone(), true),
+            run(xml.as_bytes(), cfg, false),
+        );
+        for (_, m) in pull.0.iter_mut().chain(visit.0.iter_mut()) {
+            m.position.byte = 0;
+        }
+        assert_eq!(pull.0.len(), visit.0.len());
+        assert!(pull == visit);
+    }
+
+    #[test]
+    fn events_match_the_streaming_reader() {
+        let cases: &[&str] = &[
+            "<a/>",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<a>x</a>\n",
+            "<a>one<!-- c -->two<?p d?>three</a>",
+            "<!-- before --><?p before?>\n<a/><!-- after -->",
+            "<a>x &amp; y &#x41;<![CDATA[<z>]]>]</a>",
+            "<a>&lt;</a>",
+            "<a><![CDATA[]]>x</a>",
+            "<a xmlns='urn:a' xmlns:p='urn:p' p:x='1' y='2'><p:b/><c xmlns=''/></a>",
+            "<p:a xmlns:p='urn:p'><p:a/></p:a>",
+            "<a xml:lang='en' b='x&#10;y' c='a\tb'>t</a>",
+            "<a>\n  <b>\u{e9}t\u{e9}</b>\n  <c d='\u{1F600}'/>\n</a>",
+            "<a xmlns='a&amp;b'/>",
+            "<a b='1' b='2'/>",
+            "<a><b></a>",
+            "<a>&undeclared;</a>",
+            "<a>x</a><b/>",
+            "<a>]]></a>",
+            "<a/>trailing",
+            "<a><\u{e9}l\u{e9}ment/><b c='1'/></a>",
+            "<!DOCTYPE a [<!ENTITY e 'v'>]><a>&e;</a>",
+            "\u{feff}<a/>",
+            "<a>\r\n</a>",
+        ];
+        for (i, c) in cases.iter().enumerate() {
+            same(&alloc::format!("case {i}"), c.as_bytes());
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut files = Vec::new();
+        let mut dirs = alloc::vec![root.join("fixtures")];
+        while let Some(d) = dirs.pop() {
+            for e in std::fs::read_dir(d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    // EXI encodings, named with their options.
+                    if !p.ends_with("encodings") {
+                        dirs.push(p);
+                    }
+                } else if p
+                    .extension()
+                    .is_some_and(|x| x == "xml" || x == "svg" || x == "xsd")
+                {
+                    files.push(p);
+                }
+            }
+        }
+        assert!(files.len() > 50);
+        let mut read_here = 0;
+        for p in &files {
+            let xml = std::fs::read(p).unwrap();
+            same(&p.display().to_string(), &xml);
+            read_here += usize::from(whole(&xml));
+        }
+        // Most documents are read here, so the comparison means
+        // something.
+        assert!(read_here * 2 > files.len(), "{read_here} of {}", files.len());
+    }
 }

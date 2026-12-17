@@ -101,7 +101,7 @@ use crate::value::{Value, ValueFlags};
 use crate::xml::chars::{
     is_char, is_name, is_name_char, is_name_start, is_ncname, is_space,
 };
-use crate::xml::scan;
+use crate::xml::{scan, whole};
 use crate::{Error, ErrorKind, Limits, NameId, Result};
 
 /// How entity references are treated (module documentation).
@@ -270,7 +270,7 @@ impl Default for XmlConfig {
 /// match r.next()? {
 ///     Step::Event(Event::StartElement(n), meta) => {
 ///         assert!(n.is("http://www.w3.org/2000/svg", "svg"));
-///         assert!(n.id().is_some() && n.global().is_some());
+///         assert!(n.id().is_none() && n.global().is_some());
 ///         assert_eq!(meta.depth, 1);
 ///     }
 ///     other => panic!("{other:?}"),
@@ -775,6 +775,38 @@ impl<'g, const N: usize> XmlReader<'g, N> {
         &mut self,
         mut visit: impl FnMut(&Event<'_>, &EventMeta) -> Result<()>,
     ) -> Result<crate::Status> {
+        // Events the whole-document reader delivered before it left
+        // the document to this one, which gives the same events.
+        let mut skip = 0;
+        if let Some((s, bytes)) = self.whole_text() {
+            let opts = whole::Options {
+                ignore_blanks: false,
+                comments: self.cfg.report_comments,
+                pis: self.cfg.report_pis,
+                split_text: true,
+                limits: self.cfg.limits,
+            };
+            let mut t = whole::Events::new(s, bytes, &mut visit);
+            let read = t.read(opts);
+            if let Some(error) = t.error {
+                self.poisoned = true;
+                return Err(error);
+            }
+            if read.is_some() {
+                self.started = true;
+                self.phase = XPhase::Done;
+                self.events = t.events;
+                return Ok(crate::Status::End);
+            }
+            skip = t.delivered;
+        }
+        let mut visit = |ev: &Event<'_>, meta: &EventMeta| {
+            if skip > 0 {
+                skip -= 1;
+                return Ok(());
+            }
+            visit(ev, meta)
+        };
         loop {
             if let Some(status) = self.prepare()? {
                 return Ok(status);
@@ -1108,8 +1140,9 @@ fn lookup_uri_id(
     Ok(u)
 }
 
-/// A name's number in the session tables, which events report, and its
-/// global ids, which give its strings without going through the session.
+/// A name's number in the session tables, which tells attributes apart,
+/// and its global ids, which give its strings without going through the
+/// session.
 type Ids = (NameId, GlobalName);
 
 #[inline]
@@ -1508,7 +1541,6 @@ pub(crate) fn reference_char(name: &str) -> Result<Option<char>> {
     }))
 }
 
-#[cfg(feature = "dom")]
 pub(crate) fn normalize_attribute<'a>(
     raw: &str,
     out: &'a mut String,
@@ -1897,6 +1929,31 @@ impl<'g, const N: usize> XmlReader<'g, N> {
     }
 
     /// Reclaim the parsed prefix only after all spans have been delivered.
+    /// The whole document, when it came from
+    /// [`from_slice`](Self::from_slice) and none of it has been read:
+    /// what `whole::Events` may read instead, and its length in bytes.
+    fn whole_text(&self) -> Option<(&'g str, u64)> {
+        if self.started || self.cur != 0 || !whole::within(&self.cfg.limits)
+        {
+            return None;
+        }
+        match self.text {
+            Cow::Borrowed(s) if self.rest.is_empty() => Some((s, self.bytes)),
+            // Longer than one token, so not borrowed, but still one
+            // slice.
+            Cow::Owned(ref t) if t.is_empty() && self.ring.is_empty() => {
+                let xml = self.rest;
+                let bytes =
+                    xml.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(xml);
+                if bytes.contains(&b'\r') {
+                    return None;
+                }
+                Some((scan::xml_utf8(bytes)?, xml.len() as u64))
+            }
+            _ => None,
+        }
+    }
+
     #[inline]
     fn compact_text(&mut self) {
         let Cow::Owned(text) = &mut self.text else { return };
@@ -3107,7 +3164,7 @@ impl<'g, const N: usize> XmlReader<'g, N> {
 
 fn xname<'a>(
     t: &'a SessionTables<'_>,
-    (id, global): Ids,
+    (_, global): Ids,
     prefix: &'a str,
 ) -> Name<'a> {
     let pool = t.global_ref();
@@ -3116,5 +3173,5 @@ fn xname<'a>(
         pool.locals().resolve(global.local),
     );
     let n = if prefix.is_empty() { n } else { n.with_prefix(prefix) };
-    n.with_ids(Some(id), Some(global)).with_pool(pool)
+    n.with_ids(None, Some(global)).with_pool(pool)
 }

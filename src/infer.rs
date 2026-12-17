@@ -151,7 +151,7 @@ use crate::strings::{GlobalConfig, GlobalStrings};
 use crate::value::DateTimeKind;
 use crate::xml::{XmlConfig, XmlReader};
 use crate::xsd::XsdCompiler;
-use crate::{Error, ErrorKind, Event, Result, Step};
+use crate::{Error, ErrorKind, Event, Result};
 
 const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
@@ -461,9 +461,7 @@ impl SchemaInference {
             &g,
             xml,
         );
-        while let Step::Event(e, _) = r.next()? {
-            self.event(&e)?;
-        }
+        r.visit(|e, _| self.event(e))?;
         Ok(())
     }
 

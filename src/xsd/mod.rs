@@ -119,7 +119,7 @@ use crate::grammar::informed::{
 use crate::strings::{GlobalConfig, GlobalStrings};
 use crate::value::{BinaryKind, DateTimeKind};
 use crate::xml::{XmlConfig, XmlReader};
-use crate::{Error, ErrorKind, Event, Limits, OwnedName, Result, Step};
+use crate::{Error, ErrorKind, Event, Limits, OwnedName, Result};
 
 const XS: &str = "http://www.w3.org/2001/XMLSchema";
 
@@ -341,8 +341,8 @@ fn parse(bytes: &[u8], limits: &Limits) -> Result<Node> {
     );
     let mut stack: Vec<Node> = Vec::new();
     let mut root = None;
-    while let Step::Event(ev, _) = r.next()? {
-        match ev {
+    r.visit(|ev, _| {
+        match *ev {
             Event::StartElement(n) => {
                 let ns =
                     stack.last().map(|p| Rc::clone(&p.ns)).unwrap_or_default();
@@ -382,7 +382,8 @@ fn parse(bytes: &[u8], limits: &Limits) -> Result<Node> {
             }
             _ => {}
         }
-    }
+        Ok(())
+    })?;
     root.ok_or_else(|| schema_err("no document element"))
 }
 

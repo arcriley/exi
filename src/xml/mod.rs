@@ -13,8 +13,10 @@
 //! one loop: `transcode(&mut xml_reader, &mut exi_writer)`.
 //!
 //! The reader shares the engine's parts: the input ring, the global
-//! string tables and session tables (names get `NameId`s and
-//! `GlobalName`s), `Event`, `Position` and `Limits`. Its contract for
+//! string tables and session tables, `Event`, `Position` and `Limits`.
+//! Names carry no session `NameId`: those belong to EXI streams. Names
+//! from `next` carry `GlobalName`s; a whole document read by `visit`
+//! has names as text only. Its contract for
 //! partial input is the EXI reader's: complete tokens are returned at
 //! once, a partial token waits, and `NeedInput` comes in between.
 
@@ -22,7 +24,6 @@ pub(crate) mod chars;
 pub(crate) mod scan;
 pub mod reader;
 pub mod writer;
-#[cfg(feature = "dom")]
 pub(crate) mod whole;
 
 pub use reader::{EntityPolicy, StartTag, XmlConfig, XmlReader};

@@ -23,7 +23,7 @@
 //! | Binary | the length in octets as an Unsigned Integer, then the octets |
 //! | String | the length in characters as an Unsigned Integer, then each character as an Unsigned Integer code point; or, for a restricted character set, each character as an n-bit index (below) |
 //! | Date-Time | the components of its kind (below) |
-//! | List | the number of items as an Unsigned Integer, then each item |
+//! | List | the number of items as an Unsigned Integer, then each item; a String item goes through the string table like a whole value (§7.3.3), as EXIficient codes it |
 //! | Enumeration | an n-bit ordinal, `n = width(number of values)`, in the type's value order |
 //!
 //! # Date-time components

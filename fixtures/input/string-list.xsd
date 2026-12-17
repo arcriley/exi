@@ -1,0 +1,19 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" elementFormDefault="qualified" targetNamespace="urn:l" xmlns:l="urn:l">
+  <xs:simpleType name="abc">
+    <xs:restriction>
+      <xs:simpleType><xs:list itemType="xs:NCName"/></xs:simpleType>
+      <xs:enumeration value="A B C"/>
+      <xs:enumeration value="E F G"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="tokens" type="xs:NMTOKENS" maxOccurs="unbounded"/>
+        <xs:element name="abc" type="l:abc" maxOccurs="unbounded"/>
+        <xs:element name="word" type="xs:NMTOKEN"/>
+      </xs:sequence>
+      <xs:attribute name="refs" type="xs:NMTOKENS"/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

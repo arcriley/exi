@@ -425,19 +425,64 @@ pub(crate) fn decode_value<D: Decoder, T: ReadTables + ?Sized>(
             let schema = st
                 .schema
                 .ok_or_else(|| internal("typed value without a schema"))?;
-            if let Representation::String { charset } = schema.rep(ty) {
-                return Ok(DVal::Str(read_value_charset(
-                    d,
-                    t,
-                    name,
-                    &limits,
-                    charset.as_deref(),
-                    text,
-                )?));
+            match schema.rep(ty) {
+                Representation::String { charset } => {
+                    Ok(DVal::Str(read_value_charset(
+                        d,
+                        t,
+                        name,
+                        &limits,
+                        charset.as_deref(),
+                        text,
+                    )?))
+                }
+                Representation::List(item) => Ok(DVal::Typed(read_list(
+                    schema, d, t, name, *item, &limits,
+                )?)),
+                _ => {
+                    Ok(DVal::Typed(decode_typed(schema, d, ch, ty, &limits)?))
+                }
             }
-            Ok(DVal::Typed(decode_typed(schema, d, ch, ty, &limits)?))
         }
     }
+}
+
+/// A list value. String items use the string table, as whole values
+/// do; other items are coded as their type (EXI §7.1.8).
+fn read_list<D: Decoder, T: ReadTables + ?Sized>(
+    schema: &Schema,
+    d: &mut D,
+    t: &mut T,
+    name: NameId,
+    item: SimpleTypeId,
+    limits: &Limits,
+) -> Result<OwnedValue> {
+    let ch = Channel::Value(name);
+    let n = read_uint(d, ch, limits.get_max_integer_octets())?;
+    if n > limits.get_max_list_items() as u64 {
+        return Err(err(ErrorKind::Limit, "list longer than max_list_items"));
+    }
+    let mut items = Vec::with_capacity(n as usize);
+    for _ in 0..n {
+        let Representation::String { charset } = schema.rep(item) else {
+            items.push(decode_typed(schema, d, ch, item, limits)?);
+            continue;
+        };
+        let mut s = String::new();
+        let v = read_value_charset(
+            d,
+            t,
+            name,
+            limits,
+            charset.as_deref(),
+            &mut s,
+        )?;
+        if let ValueRead::Hit(id) = v {
+            s = t.values().global_value_text(id).into();
+        }
+        items.push(OwnedValue::Str(s.into()));
+    }
+    Ok(OwnedValue::List(items))
 }
 
 /// [`names::read_value`] with a restricted character set for literals.
@@ -480,21 +525,8 @@ fn decode_typed<D: Decoder>(
 ) -> Result<OwnedValue> {
     let oct = limits.get_max_integer_octets();
     Ok(match schema.rep(ty) {
-        Representation::String { charset } => {
-            // Inside a list: a plain literal.
-            let len = read_uint(d, ch, oct)?;
-            if len > limits.get_max_value_chars() {
-                return Err(err(
-                    ErrorKind::Limit,
-                    "string longer than max_value_chars",
-                ));
-            }
-            let mut s = String::new();
-            match charset {
-                Some(set) => read_restricted_chars(d, ch, len, set, &mut s)?,
-                None => read_chars(d, ch, len, &mut s)?,
-            }
-            OwnedValue::Str(s.into())
+        Representation::String { .. } | Representation::List(_) => {
+            return Err(internal("decode_value reads strings and lists"));
         }
         Representation::Boolean { pattern: false } => {
             OwnedValue::Bool(read_bool(d, ch)?)
@@ -531,20 +563,6 @@ fn decode_typed<D: Decoder>(
         }
         Representation::DateTime(kind) => {
             OwnedValue::DateTime(read_datetime(d, ch, *kind, oct)?)
-        }
-        Representation::List(item) => {
-            let n = read_uint(d, ch, oct)?;
-            if n > limits.get_max_list_items() as u64 {
-                return Err(err(
-                    ErrorKind::Limit,
-                    "list longer than max_list_items",
-                ));
-            }
-            let mut items = Vec::with_capacity(n as usize);
-            for _ in 0..n {
-                items.push(decode_typed(schema, d, ch, *item, limits)?);
-            }
-            OwnedValue::List(items)
         }
         Representation::Enumeration { values, .. } => {
             let i = read_enum(d, ch, values.len() as u32)?;
@@ -874,20 +892,23 @@ pub(crate) fn emit_value<E: Encoder>(
             }
             Ok(())
         }
+        // String items use the string table, as whole values do.
+        Prepared::List(items) => {
+            write_uint(e, ch, items.len() as u64)?;
+            for x in items {
+                emit_value(e, t, name, x, prefixes)?;
+            }
+            Ok(())
+        }
         other => emit_typed(e, ch, other),
     }
 }
 
 fn emit_typed<E: Encoder>(e: &mut E, ch: Channel, v: &Prepared) -> Result<()> {
     match v {
-        Prepared::Str(s, set) => {
-            write_uint(e, ch, s.chars().count() as u64)?;
-            match set {
-                Some(set) => write_restricted_chars(e, ch, s, set),
-                None => write_chars(e, ch, s),
-            }
+        Prepared::Str(..) | Prepared::List(..) | Prepared::QName(..) => {
+            Err(internal("emit_value writes strings, lists and QNames"))
         }
-        Prepared::QName(..) => Err(internal("QName inside a typed value")),
         Prepared::Bool(b) => write_bool(e, ch, *b),
         Prepared::BoolPattern(b, digit) => {
             write_bool_pattern(e, ch, *b, *digit)
@@ -902,13 +923,6 @@ fn emit_typed<E: Encoder>(e: &mut E, ch: Channel, v: &Prepared) -> Result<()> {
         Prepared::Float(f) => write_float(e, ch, *f),
         Prepared::Binary(b) => write_binary(e, ch, b),
         Prepared::DateTime(d) => write_datetime(e, ch, d),
-        Prepared::List(items) => {
-            write_uint(e, ch, items.len() as u64)?;
-            for x in items {
-                emit_typed(e, ch, x)?;
-            }
-            Ok(())
-        }
         Prepared::Enum(i, n) => write_enum(e, ch, *i, *n),
     }
 }

@@ -275,4 +275,8 @@ canon-utc-off	bit,canonical,strict	canon-utc.xml	canon-utc.xsd
 types-strict-lexical	bit,strict,lexical	types.xml	types.xsd
 types-strict-lexical-byte	byte,strict,lexical,options	types.xml	types.xsd
 nil-strict-lexical	bit,strict,lexical	nil.xml	nil.xsd
+# Lists of strings: each item goes through the string table, and an enumeration of a list is the list
+string-list	byte,strict	string-list.xml	string-list.xsd
+string-list-loose	byte	string-list.xml	string-list.xsd
+string-list-bitp	bit,strict	string-list.xml	string-list.xsd
 # Strict lexical xsi:type differs from EXIficient (see LLM.md).

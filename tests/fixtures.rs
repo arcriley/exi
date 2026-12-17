@@ -369,18 +369,31 @@ fn hex(b: &[u8]) -> String {
 
 #[test]
 fn exificient_fixtures() {
-    check(false);
+    check(false, false);
 }
 
 #[cfg(feature = "xsd")]
 #[test]
 fn exificient_schema_fixtures() {
-    check(true);
+    check(true, false);
 }
 
-/// Every fixture without a schema, or (`schemas`) every one with a schema, compiled by
-/// [`GrammarSet::from_xsd`].
-fn check(schemas: bool) {
+/// The grammars an `.exig` file gives code the same streams as the
+/// schema it was written from. `.exig` leaves out states a schema
+/// compiles to but never needs, such as the content of a type with
+/// none.
+#[cfg(all(feature = "xsd", feature = "exig"))]
+#[test]
+fn exificient_schema_fixtures_from_exig() {
+    check(true, true);
+}
+
+/// Every fixture without a schema, or (`schemas`) every one with a
+/// schema, compiled by [`GrammarSet::from_xsd`] and (`exig`) written to
+/// `.exig` and read back.
+fn check(schemas: bool, exig: bool) {
+    #[cfg(not(feature = "exig"))]
+    let _ = exig;
     let strings = GlobalStrings::new(GlobalConfig::new()).unwrap();
     let schemaless = GrammarSet::schemaless();
     let dir = Path::new("fixtures");
@@ -394,6 +407,10 @@ fn check(schemas: bool) {
         #[cfg(feature = "xsd")]
         let compiled = match &f.schema {
             Some(x) => match compile_schema(dir, x) {
+                #[cfg(feature = "exig")]
+                Ok(set) if exig => Some(
+                    GrammarSet::from_exig(&set.to_exig().unwrap()).unwrap(),
+                ),
                 Ok(set) => Some(set),
                 Err(e) => {
                     failures.push(format!("{}: schema error {e}", f.name));

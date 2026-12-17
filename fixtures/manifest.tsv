@@ -283,4 +283,8 @@ string-list-bitp	bit,strict	string-list.xml	string-list.xsd
 loose-xsi-lexical	byte,prefixes,lexical	loose-xsi-lexical.xml	complex.xsd
 loose-xsi-lexical-pre	pre,prefixes,lexical	loose-xsi-lexical.xml	complex.xsd
 loose-xsi-lexical-bitp	bit,prefixes,lexical	loose-xsi-lexical.xml	complex.xsd
+# Not strict: content in an element whose type has none, after which only EE is declared
+loose-empty	byte	loose-empty.xml	complex.xsd
+loose-empty-bitp	bit	loose-empty.xml	complex.xsd
+loose-empty-pre	pre	loose-empty.xml	complex.xsd
 # Strict lexical xsi:type differs from EXIficient (see LLM.md).

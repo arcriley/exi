@@ -640,10 +640,10 @@ impl<'g> State<'g> {
                 }
                 if empty {
                     return Ok(self.cached(key, || {
-                        CodeTable::flat(empty_type(&td.states[state as usize], tag))
+                        CodeTable::flat(empty_type(td.state(state), tag))
                     }));
                 }
-                let prods = &td.states[state as usize];
+                let prods = td.state(state);
                 if state == 0 && fresh && (td.castable || nillable) {
                     return Ok(self.cached(key, || {
                         let mut t =
@@ -721,7 +721,7 @@ impl<'g> State<'g> {
         fresh: bool,
         empty: bool,
     ) -> CodeTable {
-        let prods = &td.states[state as usize];
+        let prods = td.state(state);
         let start = tag;
         let first_level: Vec<Terminal> = if empty {
             empty_type(prods, start).collect()
@@ -796,7 +796,7 @@ impl<'g> State<'g> {
             return None;
         };
         let td = self.schema?.ty(ty);
-        let prods = td.states.get(state as usize)?;
+        let prods = td.state(state);
         if let [i] = code.parts() {
             if let Some(prod) = prods.get(*i as usize) {
                 if prod.term == t {

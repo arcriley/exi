@@ -747,6 +747,20 @@ pub(crate) struct TypeDef {
     pub casts: Vec<TypeId>,
 }
 
+/// The content of a type with none: EE alone (EXI 8.5.4.1.3.2).
+static NO_CONTENT: [IProd; 1] =
+    [IProd { term: Terminal::EE, next: 0, ty: None, elem: None }];
+
+impl TypeDef {
+    /// The productions of `state`. A type whose states all take
+    /// attributes has `content` one past them, and `.exig` keeps no
+    /// state for its content: that state is EE alone. Content that is
+    /// not declared moves there in streams that are not strict.
+    pub fn state(&self, state: u32) -> &[IProd] {
+        self.states.get(state as usize).map_or(&NO_CONTENT, Vec::as_slice)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct ElemDef {
     pub name: OwnedName,

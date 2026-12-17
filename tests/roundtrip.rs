@@ -520,3 +520,23 @@ fn lexical_values_survive() {
         r#"<root xmlns="urn:t" color="green" n="15" ok="true"><i>-42</i><d>3.5</d><l>1 2 3</l><t>2026-11-22</t></root>"#
     );
 }
+
+/// Schema-less streams write `xsi:type` as a QName, so a value that is
+/// not one is refused (found by fuzzing: `"p:a b"` was written with the
+/// local name `a b`).
+#[test]
+fn xsi_type_must_be_a_qname() -> exi::Result<()> {
+    let xsi = "http://www.w3.org/2001/XMLSchema-instance";
+    let strings = GlobalStrings::new(GlobalConfig::new())?;
+    let set = GrammarSet::schemaless();
+    let g = set.attach(&strings)?;
+    let opts = Options::builder().coding(Coding::ByteAligned).build()?;
+    for (value, ok) in [("p:t", true), (" p:t ", true), ("p:a b", false), ("p:", false), ("p:a:b", false)] {
+        let mut w = Writer::new(Vec::new(), WriterConfig::new(opts.clone(), &g))?;
+        w.start_element("e")?;
+        w.namespace("p", "urn:p")?;
+        let r = w.attribute((xsi, "type"), value).and_then(|_| w.end_element());
+        assert_eq!(r.is_ok(), ok, "{value:?}: {r:?}");
+    }
+    Ok(())
+}

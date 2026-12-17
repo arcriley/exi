@@ -428,3 +428,47 @@ fn tag_positions_and_line_ends() -> exi::Result<()> {
     assert_eq!(seen[7], (0, 2, 26, 7));
     Ok(())
 }
+
+/// Comments, PIs, CDATA sections and a DOCTYPE read a byte or a few at a
+/// time give the events they give read whole. Their end is searched for
+/// from where the last search stopped (found by fuzzing: it started over
+/// for each piece, so one long PI took time quadratic in its length).
+#[test]
+fn split_markup_reads_as_whole() {
+    let docs = [
+        "<!DOCTYPE r [<!-- a > b ' \" - -->\n<?p x > y ?>\n<!ENTITY e 'v>w'>\n<!ATTLIST r a CDATA \"d]>\">]><r>&e;</r>",
+        "<r><?pi a?b ?? > ?><!-- - -> - - --><![CDATA[ ] ]] ]>]]]></r>",
+        "<?xml version='1.0'?><!--é--><r><!--ü--><?π ü?></r>",
+        "<!DOCTYPE r SYSTEM 'a>b' [<!--x-->]><r/>",
+    ];
+    let strings = GlobalStrings::new(GlobalConfig::new()).unwrap();
+    let set = GrammarSet::schemaless();
+    let g = set.attach(&strings).unwrap();
+    let cfg = || XmlConfig::new().report_comments(true).report_pis(true).report_doctype(true);
+    for doc in docs {
+        let read = |piece: usize| {
+            let mut r = XmlReader::<64>::new(cfg(), &g);
+            let mut rest = doc.as_bytes();
+            let mut out = Vec::new();
+            loop {
+                let n = r.feed(&rest[..rest.len().min(piece)]);
+                rest = &rest[n..];
+                if rest.is_empty() {
+                    r.end_input();
+                }
+                loop {
+                    match r.next().unwrap_or_else(|e| panic!("{doc} in {piece}: {e}")) {
+                        Step::Event(e, _) => out.push(e.to_owned()),
+                        Step::NeedInput => break,
+                        Step::End => return out,
+                    }
+                }
+            }
+        };
+        let whole: Vec<OwnedEvent> = read(doc.len());
+        assert!(whole.len() > 3, "{doc}: {whole:?}");
+        for piece in 1..10 {
+            assert_eq!(read(piece), whole, "{doc} in pieces of {piece}");
+        }
+    }
+}

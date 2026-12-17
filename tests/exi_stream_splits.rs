@@ -112,3 +112,19 @@ cases!(split_document;
     compressed_many_attributes(Coding::Compression, 1, 16),
     compressed_deep_tree(Coding::Compression, 48, 0),
 );
+
+/// Bytes after a stream's document are ignored, even past a full input
+/// buffer fed a byte at a time (found by fuzzing: the reader stopped
+/// taking input and waited for it forever).
+#[test]
+fn bytes_after_the_document_are_ignored() -> exi::Result<()> {
+    let strings = GlobalStrings::new(GlobalConfig::new())?;
+    let set = GrammarSet::schemaless();
+    let g = set.attach(&strings)?;
+    let options = Options::builder().coding(Coding::ByteAligned).build()?;
+    let mut stream = vec![0x80, 0x01, 0x02, b'a', 0x00];
+    stream.extend_from_slice(&[0xb6; 200]);
+    let events = decode(&g, &options, &stream, 1)?;
+    assert_eq!(events.len(), 4, "{events:?}");
+    Ok(())
+}

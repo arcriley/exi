@@ -144,6 +144,7 @@ use alloc::borrow::Cow;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
+use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
@@ -251,7 +252,8 @@ struct AttrStats {
 struct Model {
     /// Child element indexes in order of first appearance.
     names: Vec<usize>,
-    /// a before b in some instance.
+    /// a just before b, of the names' first runs, in some instance.
+    /// Each instance is a chain, so these pairs order all of it.
     before: BTreeSet<(usize, usize)>,
     /// Instances in which each name appears.
     present: BTreeMap<usize, u64>,
@@ -652,21 +654,22 @@ impl Learner {
                 e.mixed = true;
             }
             let m = &mut e.model;
-            let mut seen: Vec<usize> = Vec::new();
+            let mut seen: BTreeSet<usize> = BTreeSet::new();
+            let mut last = None;
             for &(c, n) in &f.runs {
-                if seen.contains(&c) {
+                if !seen.insert(c) {
                     m.sequence = false;
                 } else {
-                    for &b in &seen {
+                    if let Some(b) = last {
                         m.before.insert((b, c));
                     }
-                    seen.push(c);
+                    last = Some(c);
+                    if !m.present.contains_key(&c) {
+                        m.names.push(c);
+                    }
                 }
                 if n > 1 {
                     m.repeats.insert(c);
-                }
-                if !m.names.contains(&c) {
-                    m.names.push(c);
                 }
             }
             for c in seen {
@@ -1416,15 +1419,28 @@ fn topo(
     names: &[usize],
     before: &BTreeSet<(usize, usize)>,
 ) -> Option<Vec<usize>> {
-    let mut left: Vec<usize> = names.to_vec();
-    let mut out = Vec::with_capacity(names.len());
-    while !left.is_empty() {
-        let i = left.iter().position(|&n| {
-            !left.iter().any(|&m| m != n && before.contains(&(m, n)))
-        })?;
-        out.push(left.remove(i));
+    // Kahn's algorithm, the ready names taken in `names` order.
+    let rank: BTreeMap<usize, usize> =
+        names.iter().enumerate().map(|(i, &n)| (n, i)).collect();
+    let mut preds = vec![0usize; names.len()];
+    for (_, b) in before {
+        preds[rank[b]] += 1;
     }
-    Some(out)
+    let mut ready: BTreeSet<usize> =
+        (0..names.len()).filter(|&i| preds[i] == 0).collect();
+    let mut out = Vec::with_capacity(names.len());
+    while let Some(i) = ready.pop_first() {
+        let n = names[i];
+        out.push(n);
+        for (_, b) in before.range((n, 0)..=(n, usize::MAX)) {
+            let j = rank[b];
+            preds[j] -= 1;
+            if preds[j] == 0 {
+                ready.insert(j);
+            }
+        }
+    }
+    (out.len() == names.len()).then_some(out)
 }
 
 /// A name made an NCName: other characters become `_`.

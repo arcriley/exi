@@ -1,0 +1,62 @@
+# Fuzz targets for libexi (cargo-fuzz, nightly). See README.md here.
+[package]
+name = "exi-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+exi = { path = "..", features = ["dom", "xsd"] }
+
+# Its own workspace, so the crate's builds never see it.
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "xml"
+path = "fuzz_targets/xml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "exi"
+path = "fuzz_targets/exi.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "exig"
+path = "fuzz_targets/exig.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "xsd"
+path = "fuzz_targets/xsd.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "roundtrip"
+path = "fuzz_targets/roundtrip.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "learn"
+path = "fuzz_targets/learn.rs"
+test = false
+doc = false
+bench = false

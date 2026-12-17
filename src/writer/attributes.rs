@@ -38,6 +38,13 @@ impl<S: Sink> Writer<'_, S> {
             Some((p, l)) => (p, l),
             None => ("", text),
         };
+        // Not a full NCName check (that needs the xml feature), but no
+        // name has whitespace or a second colon.
+        let bad =
+            |s: &str| s.contains(|c: char| c == ':' || c.is_whitespace());
+        if local.is_empty() || bad(local) || bad(prefix) {
+            return None;
+        }
         let uri = match prefix {
             "xml" => "http://www.w3.org/XML/1998/namespace",
             _ => self

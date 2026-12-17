@@ -519,6 +519,13 @@ pub struct XmlReader<'g, const N: usize = 4096> {
     brackets: u8,
     /// Next offset from the opening angle bracket and active quote on refill.
     partial_tag: Option<(usize, u8)>,
+    /// Bytes after `cur` that a search for the end of a comment, PI,
+    /// CDATA section or DOCTYPE has looked through: more input resumes
+    /// the search there, not at the start of a long token.
+    searched: usize,
+    /// Where the DOCTYPE scan stopped for input, and whether it was in
+    /// the internal subset.
+    doctype_at: (usize, bool),
     /// One token may deliver a whole tag. Its spans live until the next token.
     pending: XEv,
     meta: EventMeta,
@@ -590,6 +597,8 @@ impl<'g, const N: usize> XmlReader<'g, N> {
             chars_ready: false,
             brackets: 0,
             partial_tag: None,
+            searched: 0,
+            doctype_at: (9, false),
             pending: XEv::None,
             meta: EventMeta::default(),
             field: 0,
@@ -1902,6 +1911,8 @@ impl<'g, const N: usize> XmlReader<'g, N> {
     }
 
     fn adv(&mut self, n: usize) {
+        self.searched = 0;
+        self.doctype_at = (9, false);
         if let Some(e) = self.ents.last_mut() {
             e.pos += n;
             return;
@@ -2133,16 +2144,31 @@ impl<'g, const N: usize> XmlReader<'g, N> {
     /// Finds `lit` after `from` in the current text; `Err(P::Need)`
     /// when it may still come.
     fn find(
-        &self,
+        &mut self,
         lit: &str,
         from: usize,
     ) -> Result<core::result::Result<usize, P>> {
-        let (s, fin) = self.peek();
-        match s.get(from..).and_then(|r| r.find(lit)) {
-            Some(i) => Ok(Ok(from + i)),
+        let fin = self.peek().1;
+        match self.search(lit, from) {
+            Some(i) => Ok(Ok(i)),
             None if fin => Err(xml_err("markup that does not end")),
             None => Ok(Err(P::Need)),
         }
+    }
+
+    /// Finds the ASCII `lit` at or after `from`, resuming where an
+    /// earlier search for this token stopped.
+    fn search(&mut self, lit: &str, from: usize) -> Option<usize> {
+        let (s, _) = self.peek();
+        let mut start = from.max(self.searched.saturating_sub(lit.len() - 1));
+        while !s.is_char_boundary(start) {
+            start -= 1;
+        }
+        let found = s.get(start..)?.find(lit).map(|i| start + i);
+        if found.is_none() {
+            self.searched = s.len();
+        }
+        found
     }
 
     fn misc_step(&mut self) -> Result<P> {
@@ -2369,14 +2395,15 @@ impl<'g, const N: usize> XmlReader<'g, N> {
 
     fn comment(&mut self) -> Result<P> {
         let pos = self.pos_now();
-        let (s, fin) = self.peek();
-        let i = match s[4..].find("--") {
-            Some(i) => i + 4,
+        let fin = self.peek().1;
+        let i = match self.search("--", 4) {
+            Some(i) => i,
             None if fin => {
                 return Err(xml_err("a comment that does not end").at(pos));
             }
             None => return Ok(P::Need),
         };
+        let (s, fin) = self.peek();
         match s.as_bytes().get(i + 2) {
             Some(b'>') => {}
             Some(_) => return Err(xml_err("-- inside a comment").at(pos)),
@@ -2794,25 +2821,48 @@ impl<'g, const N: usize> XmlReader<'g, N> {
         let (s, fin) = self.peek();
         // Find the closing '>' past quotes, the internal subset, and
         // comments and PIs in it.
+        // A scan that stopped for input resumes where it stopped, and
+        // a quote, comment or PI it was in resumes its search too.
         let b = s.as_bytes();
-        let mut i = 9;
-        let mut subset = false;
+        let (stop, in_subset) = self.doctype_at;
+        let mut i = stop;
+        let mut subset = in_subset;
         let mut end = None;
+        // The last point the scan saw four bytes ahead of: resuming
+        // there decides `<!--` and `<?` as a scan of the whole would.
+        let mut safe = (stop, subset);
+        let seen = self.searched;
+        let resume = |i: usize, skip: usize, lit: &str| {
+            let mut from = i + skip;
+            if i == stop {
+                from = from.max(seen.saturating_sub(lit.len() - 1));
+                while !s.is_char_boundary(from) {
+                    from -= 1;
+                }
+            }
+            s[from..].find(lit).map(|j| from + j + lit.len())
+        };
         while i < b.len() {
+            if i + 4 <= b.len() {
+                safe = (i, subset);
+            }
             match b[i] {
-                q @ (b'"' | b'\'') => match s[i + 1..].find(q as char) {
-                    Some(j) => i += j + 2,
-                    None => break,
-                },
+                q @ (b'"' | b'\'') => {
+                    let q = if q == b'"' { "\"" } else { "'" };
+                    match resume(i, 1, q) {
+                        Some(j) => i = j,
+                        None => break,
+                    }
+                }
                 b'<' if subset && s[i..].starts_with("<!--") => {
-                    match s[i..].find("-->") {
-                        Some(j) => i += j + 3,
+                    match resume(i, 0, "-->") {
+                        Some(j) => i = j,
                         None => break,
                     }
                 }
                 b'<' if subset && s[i..].starts_with("<?") => {
-                    match s[i..].find("?>") {
-                        Some(j) => i += j + 2,
+                    match resume(i, 0, "?>") {
+                        Some(j) => i = j,
                         None => break,
                     }
                 }
@@ -2834,6 +2884,15 @@ impl<'g, const N: usize> XmlReader<'g, N> {
         let Some(end) = end else {
             if fin {
                 return Err(xml_err("a DOCTYPE that does not end").at(pos));
+            }
+            // Stopped in a quote, comment or PI: that search resumes.
+            let len = s.len();
+            if i < len {
+                self.doctype_at = (i, subset);
+                self.searched = len;
+            } else {
+                self.doctype_at = safe;
+                self.searched = 0;
             }
             return Ok(P::Need);
         };

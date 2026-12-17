@@ -1188,10 +1188,13 @@ impl<'g, const N: usize> Reader<'g, N> {
         loop {
             // The pull reader handles headers, boundaries, and
             // incomplete events.
-            match self.next()? {
-                Step::Event(ev, _) => sink.event(&ev)?,
-                Step::NeedInput => return Ok(Status::NeedInput),
-                Step::End => return Ok(Status::End),
+            // Borrow in place: moving the event out of the step can
+            // copy it twice.
+            match self.next() {
+                Ok(Step::Event(ref ev, _)) => sink.event(ev)?,
+                Ok(Step::NeedInput) => return Ok(Status::NeedInput),
+                Ok(Step::End) => return Ok(Status::End),
+                Err(e) => return Err(e),
             }
             if self.cfg.sequence == Sequence::Frames
                 || self.blocks()

@@ -605,7 +605,7 @@ static METHODS: &[ExiPyMethodDef] = &[
 
 static PROPS: &[ExiPyPropDef] = &[
     ExiPyPropDef {
-        name: b"length\0".as_ptr().cast::<c_char>(),
+        name: c"length".as_ptr(),
         doc: LENGTH_DOC.as_ptr().cast::<c_char>(),
         get: Some(nnm_length_get),
         set: None,
@@ -615,8 +615,8 @@ static PROPS: &[ExiPyPropDef] = &[
 
 /// Type descriptor for `exi.dom.NamedNodeMap`.
 pub static TYPE_DEF: ExiPyTypeDef = ExiPyTypeDef {
-    name: b"NamedNodeMap\0".as_ptr().cast::<c_char>(),
-    full_name: b"exi.dom.NamedNodeMap\0".as_ptr().cast::<c_char>(),
+    name: c"NamedNodeMap".as_ptr(),
+    full_name: c"exi.dom.NamedNodeMap".as_ptr(),
     doc: DOC.as_ptr().cast::<c_char>(),
     accepts_stream: false,
     new_fn: Some(nnm_new),

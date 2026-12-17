@@ -384,7 +384,7 @@ unsafe extern "C" fn xmlgen_end_doc(
             );
         }
         let st = &mut *handle.cast::<XMLGeneratorState>();
-        if let Err(_) = st.writer.end_document() {
+        if st.writer.end_document().is_err() {
             return ExiPyResult::err(
                 ExiPyErr::RuntimeError,
                 b"endDocument() failed\0",
@@ -601,8 +601,7 @@ unsafe extern "C" fn xmlgen_start_elem(
                 b"startElement() failed\0",
             );
         }
-        let pending: Vec<(String, String)> = st.pending_ns.drain(..).collect();
-        for (p, u) in pending {
+        for (p, u) in st.pending_ns.drain(..) {
             if st.writer.namespace(&p, &u).is_err() {
                 return ExiPyResult::err(
                     ExiPyErr::RuntimeError,
@@ -687,8 +686,7 @@ unsafe extern "C" fn xmlgen_start_elem_ns(
                 b"startElementNS() failed\0",
             );
         }
-        let pending: Vec<(String, String)> = st.pending_ns.drain(..).collect();
-        for (p, u) in pending {
+        for (p, u) in st.pending_ns.drain(..) {
             if st.writer.namespace(&p, &u).is_err() {
                 return ExiPyResult::err(
                     ExiPyErr::RuntimeError,
@@ -857,8 +855,8 @@ static PROPS: &[ExiPyPropDef] = &[ExiPyPropDef::SENTINEL];
 
 /// Type descriptor for `exi.sax.XMLGenerator`.
 pub static TYPE_DEF: ExiPyTypeDef = ExiPyTypeDef {
-    name: b"XMLGenerator\0".as_ptr().cast::<c_char>(),
-    full_name: b"exi.sax.XMLGenerator\0".as_ptr().cast::<c_char>(),
+    name: c"XMLGenerator".as_ptr(),
+    full_name: c"exi.sax.XMLGenerator".as_ptr(),
     doc: DOC.as_ptr().cast::<c_char>(),
     accepts_stream: false,
     new_fn: Some(xmlgen_new),

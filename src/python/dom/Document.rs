@@ -723,24 +723,20 @@ static METHODS: &[ExiPyMethodDef] = &[
 
 static PROPS: &[ExiPyPropDef] = &[
     ExiPyPropDef {
-        name: b"documentElement\0".as_ptr().cast::<c_char>(),
-        doc: b"The root Element of the document, or None.\0"
-            .as_ptr()
-            .cast::<c_char>(),
+        name: c"documentElement".as_ptr(),
+        doc: c"The root Element of the document, or None.".as_ptr(),
         get: Some(doc_elem_get),
         set: None,
     },
     ExiPyPropDef {
-        name: b"doctype\0".as_ptr().cast::<c_char>(),
-        doc: b"The DocumentType node, or None.\0".as_ptr().cast::<c_char>(),
+        name: c"doctype".as_ptr(),
+        doc: c"The DocumentType node, or None.".as_ptr(),
         get: Some(doc_doctype_get),
         set: None,
     },
     ExiPyPropDef {
-        name: b"implementation\0".as_ptr().cast::<c_char>(),
-        doc: b"The DOMImplementation object for this document.\0"
-            .as_ptr()
-            .cast::<c_char>(),
+        name: c"implementation".as_ptr(),
+        doc: c"The DOMImplementation object for this document.".as_ptr(),
         get: Some(doc_impl_get),
         set: None,
     },
@@ -749,8 +745,8 @@ static PROPS: &[ExiPyPropDef] = &[
 
 /// Type descriptor for `exi.dom.Document`.
 pub static TYPE_DEF: ExiPyTypeDef = ExiPyTypeDef {
-    name: b"Document\0".as_ptr().cast::<c_char>(),
-    full_name: b"exi.dom.Document\0".as_ptr().cast::<c_char>(),
+    name: c"Document".as_ptr(),
+    full_name: c"exi.dom.Document".as_ptr(),
     doc: DOC.as_ptr().cast::<c_char>(),
     accepts_stream: false,
     new_fn: Some(doc_new),

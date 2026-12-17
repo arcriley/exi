@@ -39,6 +39,7 @@ fn libexi() -> PathBuf {
         .current_dir(root())
         .args([
             "rustc",
+            "--locked",
             "--quiet",
             "--lib",
             "--crate-type",
@@ -98,7 +99,9 @@ fn libxml2() -> Option<PathBuf> {
         "/usr/local/lib",
     ]
     .iter()
-    .map(|d| Path::new(d).join("libxml2.so.2"))
+    .flat_map(|d| {
+        ["libxml2.so.2", "libxml2.so.16"].map(|lib| Path::new(d).join(lib))
+    })
     .find(|p| p.exists())
 }
 
@@ -206,26 +209,29 @@ fn c_programs() {
         };
         assert_eq!(keep(&ours), keep(&theirs), "libexi and libxml2 differ");
     } else {
-        eprintln!("libxml2.so.2 not found: compared with nothing");
+        eprintln!("libxml2 not found: compared with nothing");
     }
 
     // No memory errors.
     if have("valgrind") {
-        let o = program(Path::new("valgrind"))
-            .args([
-                "-q",
-                "--error-exitcode=9",
-                "--leak-check=full",
-                "--errors-for-leak-kinds=definite",
-            ])
-            .arg(&exe)
-            .output()
-            .unwrap();
-        assert!(
-            o.status.success(),
-            "valgrind:\n{}",
-            String::from_utf8_lossy(&o.stderr)
-        );
+        for binary in [&layer1, &exe] {
+            let o = program(Path::new("valgrind"))
+                .args([
+                    "-q",
+                    "--error-exitcode=9",
+                    "--leak-check=full",
+                    "--errors-for-leak-kinds=definite",
+                ])
+                .arg(binary)
+                .output()
+                .unwrap();
+            assert!(
+                o.status.success(),
+                "valgrind {}:\n{}",
+                binary.display(),
+                String::from_utf8_lossy(&o.stderr)
+            );
+        }
     }
     std::fs::remove_dir_all(&tmp).ok();
 }

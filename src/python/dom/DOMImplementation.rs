@@ -249,8 +249,8 @@ static PROPS: &[ExiPyPropDef] = &[ExiPyPropDef::SENTINEL];
 
 /// Type descriptor for `exi.dom.DOMImplementation`.
 pub static TYPE_DEF: ExiPyTypeDef = ExiPyTypeDef {
-    name: b"DOMImplementation\0".as_ptr().cast::<c_char>(),
-    full_name: b"exi.dom.DOMImplementation\0".as_ptr().cast::<c_char>(),
+    name: c"DOMImplementation".as_ptr(),
+    full_name: c"exi.dom.DOMImplementation".as_ptr(),
     doc: DOC.as_ptr().cast::<c_char>(),
     accepts_stream: false,
     new_fn: Some(impl_new),

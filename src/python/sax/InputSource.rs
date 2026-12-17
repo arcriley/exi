@@ -401,8 +401,8 @@ static PROPS: &[ExiPyPropDef] = &[ExiPyPropDef::SENTINEL];
 
 /// Type descriptor for `exi.sax.InputSource`.
 pub static TYPE_DEF: ExiPyTypeDef = ExiPyTypeDef {
-    name: b"InputSource\0".as_ptr().cast::<c_char>(),
-    full_name: b"exi.sax.InputSource\0".as_ptr().cast::<c_char>(),
+    name: c"InputSource".as_ptr(),
+    full_name: c"exi.sax.InputSource".as_ptr(),
     doc: DOC.as_ptr().cast::<c_char>(),
     accepts_stream: false,
     new_fn: Some(is_new),

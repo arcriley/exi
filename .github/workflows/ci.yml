@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: stable
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install C test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libxml2 valgrind
+          cc --version
+          c++ --version
+          valgrind --version
+          test -f /usr/lib/x86_64-linux-gnu/libxml2.so.2
+      - run: fixtures/fetch-w3c.sh
+      - name: Test all features, C ABI and W3C interoperability
+        run: EXI_REQUIRE_W3C=1 cargo test --locked --all-features
+      - name: Test XSD without EXIG or bit-packed bodies
+        run: EXI_REQUIRE_W3C=1 cargo test --locked --no-default-features --features xsd
+
+  features:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - run: cargo test --locked
+      - run: cargo test --locked --no-default-features
+      - run: cargo install cargo-hack --locked --version 0.6.48
+      - run: cargo hack check --locked --each-feature --tests
+
+  checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - name: Check the minimum supported Rust version
+        run: |
+          rustup toolchain install 1.87.0 --profile minimal
+          cargo +1.87.0 check --locked --lib --all-features
+      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - name: Check documentation
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: |
+          cargo doc --locked --no-deps --no-default-features
+          cargo doc --locked --no-deps --all-features
+
+  targets:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup target add thumbv7em-none-eabihf riscv32imac-unknown-none-elf wasm32-unknown-unknown
+      - name: Build no_std for Cortex-M and RISC-V
+        run: |
+          cargo build --locked --release --lib --no-default-features --features bare-header-only \
+            --target thumbv7em-none-eabihf --target riscv32imac-unknown-none-elf
+      - name: Build XML and DOM for WebAssembly
+        run: cargo build --locked --release --lib --no-default-features --features xml,dom --target wasm32-unknown-unknown
+      - name: Run byte-aligned and bit-packed WebAssembly in Node
+        run: |
+          node --version
+          cargo fetch --locked --manifest-path tests/wasm/Cargo.toml --target wasm32-unknown-unknown
+          cargo test --locked --test wasm wasm_exi_and_exig -- --exact
+
+  python:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build and test the CPython extension
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install . pytest
+          .venv/bin/python -m pytest -q tests/python

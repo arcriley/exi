@@ -104,6 +104,10 @@ cargo build --lib --no-default-features   # the no_std + alloc engine
 cargo doc --all-features --no-deps        # must pass: broken and private doc links are errors
 ```
 
+See `.github/workflows/ci.yml` for the full checks. CI uses stable Rust
+and checks the library on Rust 1.87. Run `cargo hack check --locked
+--each-feature --tests` to check each feature in isolation.
+
 Feature-gated items can't be doc links from code that is always built (write
 `GrammarSet::from_xsd`, not a link). Check `cargo doc` with a feature off when you add
 one.
@@ -246,9 +250,6 @@ Findings so far (synthetic XMPP data):
   a QName and cannot decode the reference stream.
 - The generator for `schemas/xhtml5-1.xsd` (`gen_xhtml5.py`) lives outside the repo.
   Add it, or record how the schema is maintained.
-- No CI yet. Planned: `cargo hack --each-feature`, `no_std` builds for
-  `thumbv7em-none-eabihf` and `riscv32imac-unknown-none-elf`, `wasm32-unknown-unknown`,
-  the shared library, and header checks.
 - No fuzzing harness yet. The goal is 24 hours without a failure on every target.
 - `exiNewNs(el, href, NULL)` refuses a default namespace on an element in no namespace,
   because it would move the element into that namespace. libxml2 allows it. Document it

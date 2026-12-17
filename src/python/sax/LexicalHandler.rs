@@ -146,8 +146,8 @@ static PROPS: &[ExiPyPropDef] = &[ExiPyPropDef::SENTINEL];
 
 /// Type descriptor for `exi.sax.LexicalHandler`.
 pub static TYPE_DEF: ExiPyTypeDef = ExiPyTypeDef {
-    name: b"LexicalHandler\0".as_ptr().cast::<c_char>(),
-    full_name: b"exi.sax.LexicalHandler\0".as_ptr().cast::<c_char>(),
+    name: c"LexicalHandler".as_ptr(),
+    full_name: c"exi.sax.LexicalHandler".as_ptr(),
     doc: DOC.as_ptr().cast::<c_char>(),
     accepts_stream: false,
     new_fn: Some(lh_new),

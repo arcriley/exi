@@ -1077,108 +1077,86 @@ static METHODS: &[ExiPyMethodDef] = &[
 
 static PROPS: &[ExiPyPropDef] = &[
     ExiPyPropDef {
-        name: b"nodeType\0".as_ptr().cast::<c_char>(),
-        doc: b"Integer constant identifying the type of this node.\0"
-            .as_ptr()
-            .cast::<c_char>(),
+        name: c"nodeType".as_ptr(),
+        doc: c"Integer constant identifying the type of this node.".as_ptr(),
         get: Some(prop_node_type),
         set: None,
     },
     ExiPyPropDef {
-        name: b"nodeName\0".as_ptr().cast::<c_char>(),
-        doc: b"Name of this node, depending on its type.\0"
-            .as_ptr()
-            .cast::<c_char>(),
+        name: c"nodeName".as_ptr(),
+        doc: c"Name of this node, depending on its type.".as_ptr(),
         get: Some(prop_node_name),
         set: None,
     },
     ExiPyPropDef {
-        name: b"nodeValue\0".as_ptr().cast::<c_char>(),
-        doc: b"Value of this node, depending on its type.\0"
-            .as_ptr()
-            .cast::<c_char>(),
+        name: c"nodeValue".as_ptr(),
+        doc: c"Value of this node, depending on its type.".as_ptr(),
         get: Some(prop_node_value_get),
         set: Some(prop_node_value_set),
     },
     ExiPyPropDef {
-        name: b"parentNode\0".as_ptr().cast::<c_char>(),
-        doc: b"Parent of this node, or None.\0".as_ptr().cast::<c_char>(),
+        name: c"parentNode".as_ptr(),
+        doc: c"Parent of this node, or None.".as_ptr(),
         get: Some(prop_parent),
         set: None,
     },
     ExiPyPropDef {
-        name: b"childNodes\0".as_ptr().cast::<c_char>(),
-        doc: b"NodeList of all children of this node.\0"
-            .as_ptr()
-            .cast::<c_char>(),
+        name: c"childNodes".as_ptr(),
+        doc: c"NodeList of all children of this node.".as_ptr(),
         get: Some(prop_child_nodes),
         set: None,
     },
     ExiPyPropDef {
-        name: b"firstChild\0".as_ptr().cast::<c_char>(),
-        doc: b"First child of this node, or None.\0".as_ptr().cast::<c_char>(),
+        name: c"firstChild".as_ptr(),
+        doc: c"First child of this node, or None.".as_ptr(),
         get: Some(prop_first_child),
         set: None,
     },
     ExiPyPropDef {
-        name: b"lastChild\0".as_ptr().cast::<c_char>(),
-        doc: b"Last child of this node, or None.\0".as_ptr().cast::<c_char>(),
+        name: c"lastChild".as_ptr(),
+        doc: c"Last child of this node, or None.".as_ptr(),
         get: Some(prop_last_child),
         set: None,
     },
     ExiPyPropDef {
-        name: b"previousSibling\0".as_ptr().cast::<c_char>(),
-        doc: b"Node immediately preceding this node, or None.\0"
-            .as_ptr()
-            .cast::<c_char>(),
+        name: c"previousSibling".as_ptr(),
+        doc: c"Node immediately preceding this node, or None.".as_ptr(),
         get: Some(prop_prev_sibling),
         set: None,
     },
     ExiPyPropDef {
-        name: b"nextSibling\0".as_ptr().cast::<c_char>(),
-        doc: b"Node immediately following this node, or None.\0"
-            .as_ptr()
-            .cast::<c_char>(),
+        name: c"nextSibling".as_ptr(),
+        doc: c"Node immediately following this node, or None.".as_ptr(),
         get: Some(prop_next_sibling),
         set: None,
     },
     ExiPyPropDef {
-        name: b"attributes\0".as_ptr().cast::<c_char>(),
-        doc: b"NamedNodeMap of attributes for Element nodes, else None.\0"
-            .as_ptr()
-            .cast::<c_char>(),
+        name: c"attributes".as_ptr(),
+        doc: c"NamedNodeMap of attributes for Element nodes, else None.".as_ptr(),
         get: Some(prop_attributes),
         set: None,
     },
     ExiPyPropDef {
-        name: b"ownerDocument\0".as_ptr().cast::<c_char>(),
-        doc: b"The Document object associated with this node.\0"
-            .as_ptr()
-            .cast::<c_char>(),
+        name: c"ownerDocument".as_ptr(),
+        doc: c"The Document object associated with this node.".as_ptr(),
         get: Some(prop_owner_document),
         set: None,
     },
     ExiPyPropDef {
-        name: b"namespaceURI\0".as_ptr().cast::<c_char>(),
-        doc: b"The namespace URI of this node, or None.\0"
-            .as_ptr()
-            .cast::<c_char>(),
+        name: c"namespaceURI".as_ptr(),
+        doc: c"The namespace URI of this node, or None.".as_ptr(),
         get: Some(prop_namespace_uri),
         set: None,
     },
     ExiPyPropDef {
-        name: b"prefix\0".as_ptr().cast::<c_char>(),
-        doc: b"The namespace prefix of this node, or None.\0"
-            .as_ptr()
-            .cast::<c_char>(),
+        name: c"prefix".as_ptr(),
+        doc: c"The namespace prefix of this node, or None.".as_ptr(),
         get: Some(prop_prefix),
         set: None,
     },
     ExiPyPropDef {
-        name: b"localName\0".as_ptr().cast::<c_char>(),
-        doc: b"The local part of the qualified name of this node, or None.\0"
-            .as_ptr()
-            .cast::<c_char>(),
+        name: c"localName".as_ptr(),
+        doc: c"The local part of the qualified name of this node, or None.".as_ptr(),
         get: Some(prop_local_name),
         set: None,
     },
@@ -1187,8 +1165,8 @@ static PROPS: &[ExiPyPropDef] = &[
 
 /// Type descriptor for `exi.dom.Node`.
 pub static TYPE_DEF: ExiPyTypeDef = ExiPyTypeDef {
-    name: b"Node\0".as_ptr().cast::<c_char>(),
-    full_name: b"exi.dom.Node\0".as_ptr().cast::<c_char>(),
+    name: c"Node".as_ptr(),
+    full_name: c"exi.dom.Node".as_ptr(),
     doc: DOC.as_ptr().cast::<c_char>(),
     accepts_stream: false,
     new_fn: Some(node_new),

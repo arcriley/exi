@@ -314,8 +314,8 @@ static PROPS: &[ExiPyPropDef] = &[ExiPyPropDef::SENTINEL];
 
 /// Type descriptor for `exi.sax.XMLFilterBase`.
 pub static TYPE_DEF: ExiPyTypeDef = ExiPyTypeDef {
-    name: b"XMLFilterBase\0".as_ptr().cast::<c_char>(),
-    full_name: b"exi.sax.XMLFilterBase\0".as_ptr().cast::<c_char>(),
+    name: c"XMLFilterBase".as_ptr(),
+    full_name: c"exi.sax.XMLFilterBase".as_ptr(),
     doc: DOC.as_ptr().cast::<c_char>(),
     accepts_stream: false,
     new_fn: Some(filter_new),

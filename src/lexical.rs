@@ -299,7 +299,7 @@ pub(crate) fn parse_datetime(s: &str, kind: DateTimeKind) -> Option<Dt> {
 
 pub(crate) fn parse_hex(s: &str) -> Option<Vec<u8>> {
     let s = trim(s).as_bytes();
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         return None;
     }
     let v = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
@@ -321,7 +321,7 @@ pub(crate) fn parse_base64(s: &str) -> Option<Vec<u8>> {
         .bytes()
         .filter(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
         .collect();
-    if clean.len() % 4 != 0 {
+    if !clean.len().is_multiple_of(4) {
         return None;
     }
     let mut out = Vec::with_capacity(clean.len() / 4 * 3);

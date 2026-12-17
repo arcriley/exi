@@ -23,8 +23,8 @@ static PROPS: &[ExiPyPropDef] = &[ExiPyPropDef::SENTINEL];
 
 /// Type descriptor for `exi.sax.SAXReaderNotAvailable`.
 pub static TYPE_DEF: ExiPyTypeDef = ExiPyTypeDef {
-    name: b"SAXReaderNotAvailable\0".as_ptr().cast::<c_char>(),
-    full_name: b"exi.sax.SAXReaderNotAvailable\0".as_ptr().cast::<c_char>(),
+    name: c"SAXReaderNotAvailable".as_ptr(),
+    full_name: c"exi.sax.SAXReaderNotAvailable".as_ptr(),
     doc: DOC.as_ptr().cast::<c_char>(),
     accepts_stream: false,
     new_fn: None,

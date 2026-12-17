@@ -219,8 +219,8 @@ static PROPS: &[ExiPyPropDef] = &[ExiPyPropDef::SENTINEL];
 
 /// Type descriptor for `exi.sax.ContentHandler`.
 pub static TYPE_DEF: ExiPyTypeDef = ExiPyTypeDef {
-    name: b"ContentHandler\0".as_ptr().cast::<c_char>(),
-    full_name: b"exi.sax.ContentHandler\0".as_ptr().cast::<c_char>(),
+    name: c"ContentHandler".as_ptr(),
+    full_name: c"exi.sax.ContentHandler".as_ptr(),
     doc: DOC.as_ptr().cast::<c_char>(),
     accepts_stream: false,
     new_fn: Some(ch_new),

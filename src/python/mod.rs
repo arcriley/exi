@@ -45,8 +45,8 @@ static CONSTANTS: &[ExiPyConstDef] = &[ExiPyConstDef::SENTINEL];
 
 /// Root `exi` module descriptor.
 pub static MODULE: ExiPyModuleDef = ExiPyModuleDef {
-    name: b"exi\0".as_ptr().cast::<c_char>(),
-    full_name: b"exi\0".as_ptr().cast::<c_char>(),
+    name: c"exi".as_ptr(),
+    full_name: c"exi".as_ptr(),
     doc: DOC.as_ptr().cast::<c_char>(),
     methods: METHODS.as_ptr(),
     types: TYPES.as_ptr(),

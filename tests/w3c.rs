@@ -67,8 +67,8 @@ impl Case {
         self.flags.contains(f)
     }
 
-    fn options(&self) -> Options {
-        let coding = if self.has('c') {
+    fn coding(&self) -> Coding {
+        if self.has('c') {
             Coding::Compression
         } else if self.has('p') {
             Coding::PreCompression
@@ -76,7 +76,10 @@ impl Case {
             Coding::ByteAligned
         } else {
             Coding::BitPacked
-        };
+        }
+    }
+
+    fn options(&self) -> Options {
         let mut p = Preserve::empty();
         for (c, flag) in [
             ('c', Preserve::COMMENTS),
@@ -90,7 +93,7 @@ impl Case {
             }
         }
         let mut b = Options::builder()
-            .coding(coding)
+            .coding(self.coding())
             .strict(self.has('v'))
             .fragment(self.has('f'))
             .self_contained(self.has('r'))
@@ -535,12 +538,18 @@ fn w3c_interop() {
             && (c.schema.is_some() || c.has('i'))
         {
             Some("schema cases need the feature xsd")
-        } else if cfg!(not(feature = "compression"))
-            && (c.has('c') || c.has('p'))
-        {
-            Some("compression needs the feature compression")
         } else {
-            None
+            match c.coding() {
+                Coding::BitPacked if !cfg!(feature = "bit-packed") => {
+                    Some("bit-packed needs the feature bit-packed")
+                }
+                Coding::Compression | Coding::PreCompression
+                    if !cfg!(feature = "compression") =>
+                {
+                    Some("compression needs the feature compression")
+                }
+                _ => None,
+            }
         };
         if let Some(why) = skip {
             *skipped.entry(why).or_default() += 1;

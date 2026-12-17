@@ -65,18 +65,14 @@ unsafe extern "C" fn pi_target_set(
 static METHODS: &[ExiPyMethodDef] = &[ExiPyMethodDef::SENTINEL];
 static PROPS: &[ExiPyPropDef] = &[
     ExiPyPropDef {
-        name: b"target\0".as_ptr().cast::<c_char>(),
-        doc: b"Target of the processing instruction.\0"
-            .as_ptr()
-            .cast::<c_char>(),
+        name: c"target".as_ptr(),
+        doc: c"Target of the processing instruction.".as_ptr(),
         get: Some(pi_target_get),
         set: Some(pi_target_set),
     },
     ExiPyPropDef {
-        name: b"data\0".as_ptr().cast::<c_char>(),
-        doc: b"Data of the processing instruction.\0"
-            .as_ptr()
-            .cast::<c_char>(),
+        name: c"data".as_ptr(),
+        doc: c"Data of the processing instruction.".as_ptr(),
         get: Some(chardata_get),
         set: Some(chardata_set),
     },
@@ -85,8 +81,8 @@ static PROPS: &[ExiPyPropDef] = &[
 
 /// Type descriptor for `exi.dom.ProcessingInstruction`.
 pub static TYPE_DEF: ExiPyTypeDef = ExiPyTypeDef {
-    name: b"ProcessingInstruction\0".as_ptr().cast::<c_char>(),
-    full_name: b"exi.dom.ProcessingInstruction\0".as_ptr().cast::<c_char>(),
+    name: c"ProcessingInstruction".as_ptr(),
+    full_name: c"exi.dom.ProcessingInstruction".as_ptr(),
     doc: DOC.as_ptr().cast::<c_char>(),
     accepts_stream: false,
     new_fn: Some(pi_new),

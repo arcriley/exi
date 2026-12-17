@@ -20,10 +20,17 @@ def test_exceptions_hierarchy_and_methods():
     loc = sax.Locator()
     pe = sax.SAXParseException("syntax", None, loc)
     assert pe.getMessage() == "syntax"
+    assert str(pe) == "syntax"
     assert pe.getLineNumber() == -1
     assert pe.getColumnNumber() == -1
     assert pe.getPublicId() is None
     assert pe.getSystemId() is None
+
+
+def test_attribute_count():
+    attrs = sax.AttributesImpl({"id": "1", "class": "book"})
+    assert len(attrs) == attrs.getLength() == 2
+    assert len(sax.AttributesImpl({})) == 0
 
 
 def test_parse_string_events():
@@ -193,6 +200,25 @@ def test_xml_generator_roundtrip_and_bytes_io():
     assert buf.getvalue() == (
         b'<?xml version="1.0" encoding="utf-8"?>\n'
         b'<catalog><book id="1">A &amp; B</book><empty/></catalog>'
+    )
+
+
+def test_xml_generator_emits_each_mapping_once():
+    buf = io.StringIO()
+    gen = sax.XMLGenerator(buf, encoding="utf-8", short_empty_elements=True)
+    gen.startDocument()
+    gen.startPrefixMapping("p", "urn:p")
+    gen.startElement("root", sax.AttributesImpl({}))
+    gen.startPrefixMapping("q", "urn:q")
+    name = ("urn:q", "child")
+    gen.startElementNS(name, "q:child", sax.AttributesNSImpl({}, {}))
+    gen.endElementNS(name, "q:child")
+    gen.endPrefixMapping("q")
+    gen.endElement("root")
+    gen.endPrefixMapping("p")
+    gen.endDocument()
+    assert buf.getvalue().endswith(
+        '<root xmlns:p="urn:p"><q:child xmlns:q="urn:q"/></root>'
     )
 
 

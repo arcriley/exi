@@ -817,8 +817,8 @@ static METHODS: &[ExiPyMethodDef] = &[
 
 static PROPS: &[ExiPyPropDef] = &[
     ExiPyPropDef {
-        name: b"tagName\0".as_ptr().cast::<c_char>(),
-        doc: b"Qualified tag name of the element.\0".as_ptr().cast::<c_char>(),
+        name: c"tagName".as_ptr(),
+        doc: c"Qualified tag name of the element.".as_ptr(),
         get: Some(elem_tag_name_get),
         set: None,
     },
@@ -827,8 +827,8 @@ static PROPS: &[ExiPyPropDef] = &[
 
 /// Type descriptor for `exi.dom.Element`.
 pub static TYPE_DEF: ExiPyTypeDef = ExiPyTypeDef {
-    name: b"Element\0".as_ptr().cast::<c_char>(),
-    full_name: b"exi.dom.Element\0".as_ptr().cast::<c_char>(),
+    name: c"Element".as_ptr(),
+    full_name: c"exi.dom.Element".as_ptr(),
     doc: DOC.as_ptr().cast::<c_char>(),
     accepts_stream: false,
     new_fn: Some(elem_new),

@@ -37,8 +37,8 @@ static PROPS: &[ExiPyPropDef] = &[ExiPyPropDef::SENTINEL];
 
 /// Type descriptor for `exi.dom.DocumentFragment`.
 pub static TYPE_DEF: ExiPyTypeDef = ExiPyTypeDef {
-    name: b"DocumentFragment\0".as_ptr().cast::<c_char>(),
-    full_name: b"exi.dom.DocumentFragment\0".as_ptr().cast::<c_char>(),
+    name: c"DocumentFragment".as_ptr(),
+    full_name: c"exi.dom.DocumentFragment".as_ptr(),
     doc: DOC.as_ptr().cast::<c_char>(),
     accepts_stream: false,
     new_fn: Some(frag_new),

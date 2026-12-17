@@ -97,30 +97,26 @@ unsafe extern "C" fn attr_owner_elem_get(
 static METHODS: &[ExiPyMethodDef] = &[ExiPyMethodDef::SENTINEL];
 static PROPS: &[ExiPyPropDef] = &[
     ExiPyPropDef {
-        name: b"name\0".as_ptr().cast::<c_char>(),
-        doc: b"Qualified name of the attribute.\0".as_ptr().cast::<c_char>(),
+        name: c"name".as_ptr(),
+        doc: c"Qualified name of the attribute.".as_ptr(),
         get: Some(attr_name_get),
         set: None,
     },
     ExiPyPropDef {
-        name: b"value\0".as_ptr().cast::<c_char>(),
-        doc: b"String value of the attribute.\0".as_ptr().cast::<c_char>(),
+        name: c"value".as_ptr(),
+        doc: c"String value of the attribute.".as_ptr(),
         get: Some(attr_value_get),
         set: Some(attr_value_set),
     },
     ExiPyPropDef {
-        name: b"specified\0".as_ptr().cast::<c_char>(),
-        doc: b"True if this attribute was explicitly given a value.\0"
-            .as_ptr()
-            .cast::<c_char>(),
+        name: c"specified".as_ptr(),
+        doc: c"True if this attribute was explicitly given a value.".as_ptr(),
         get: Some(attr_specified_get),
         set: None,
     },
     ExiPyPropDef {
-        name: b"ownerElement\0".as_ptr().cast::<c_char>(),
-        doc: b"The Element node this attribute is attached to, or None.\0"
-            .as_ptr()
-            .cast::<c_char>(),
+        name: c"ownerElement".as_ptr(),
+        doc: c"The Element node this attribute is attached to, or None.".as_ptr(),
         get: Some(attr_owner_elem_get),
         set: None,
     },
@@ -129,8 +125,8 @@ static PROPS: &[ExiPyPropDef] = &[
 
 /// Type descriptor for `exi.dom.Attr`.
 pub static TYPE_DEF: ExiPyTypeDef = ExiPyTypeDef {
-    name: b"Attr\0".as_ptr().cast::<c_char>(),
-    full_name: b"exi.dom.Attr\0".as_ptr().cast::<c_char>(),
+    name: c"Attr".as_ptr(),
+    full_name: c"exi.dom.Attr".as_ptr(),
     doc: DOC.as_ptr().cast::<c_char>(),
     accepts_stream: false,
     new_fn: Some(attr_new),

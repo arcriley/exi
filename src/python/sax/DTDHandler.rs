@@ -92,8 +92,8 @@ static PROPS: &[ExiPyPropDef] = &[ExiPyPropDef::SENTINEL];
 
 /// Type descriptor for `exi.sax.DTDHandler`.
 pub static TYPE_DEF: ExiPyTypeDef = ExiPyTypeDef {
-    name: b"DTDHandler\0".as_ptr().cast::<c_char>(),
-    full_name: b"exi.sax.DTDHandler\0".as_ptr().cast::<c_char>(),
+    name: c"DTDHandler".as_ptr(),
+    full_name: c"exi.sax.DTDHandler".as_ptr(),
     doc: DOC.as_ptr().cast::<c_char>(),
     accepts_stream: false,
     new_fn: Some(dtd_new),

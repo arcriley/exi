@@ -418,6 +418,7 @@ fn deflate_levels_all_decode() {
 }
 
 /// The same stream without its empty DEFLATE streams: the layout EXI §9.3 describes.
+#[cfg(feature = "xsd")]
 fn without_empty_streams(exi: &[u8]) -> Vec<u8> {
     let h = exi::header::parse_header(exi, &Limits::new())
         .unwrap()

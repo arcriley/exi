@@ -35,16 +35,14 @@ unsafe extern "C" fn comment_new(
 static METHODS: &[ExiPyMethodDef] = &[ExiPyMethodDef::SENTINEL];
 static PROPS: &[ExiPyPropDef] = &[
     ExiPyPropDef {
-        name: b"data\0".as_ptr().cast::<c_char>(),
-        doc: b"Text content of the comment.\0".as_ptr().cast::<c_char>(),
+        name: c"data".as_ptr(),
+        doc: c"Text content of the comment.".as_ptr(),
         get: Some(chardata_get),
         set: Some(chardata_set),
     },
     ExiPyPropDef {
-        name: b"length\0".as_ptr().cast::<c_char>(),
-        doc: b"Number of characters in the comment.\0"
-            .as_ptr()
-            .cast::<c_char>(),
+        name: c"length".as_ptr(),
+        doc: c"Number of characters in the comment.".as_ptr(),
         get: Some(chardata_len),
         set: None,
     },
@@ -53,8 +51,8 @@ static PROPS: &[ExiPyPropDef] = &[
 
 /// Type descriptor for `exi.dom.Comment`.
 pub static TYPE_DEF: ExiPyTypeDef = ExiPyTypeDef {
-    name: b"Comment\0".as_ptr().cast::<c_char>(),
-    full_name: b"exi.dom.Comment\0".as_ptr().cast::<c_char>(),
+    name: c"Comment".as_ptr(),
+    full_name: c"exi.dom.Comment".as_ptr(),
     doc: DOC.as_ptr().cast::<c_char>(),
     accepts_stream: false,
     new_fn: Some(comment_new),

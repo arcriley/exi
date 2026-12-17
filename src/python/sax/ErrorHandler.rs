@@ -121,8 +121,8 @@ static PROPS: &[ExiPyPropDef] = &[ExiPyPropDef::SENTINEL];
 
 /// Type descriptor for `exi.sax.ErrorHandler`.
 pub static TYPE_DEF: ExiPyTypeDef = ExiPyTypeDef {
-    name: b"ErrorHandler\0".as_ptr().cast::<c_char>(),
-    full_name: b"exi.sax.ErrorHandler\0".as_ptr().cast::<c_char>(),
+    name: c"ErrorHandler".as_ptr(),
+    full_name: c"exi.sax.ErrorHandler".as_ptr(),
     doc: DOC.as_ptr().cast::<c_char>(),
     accepts_stream: false,
     new_fn: Some(eh_new),

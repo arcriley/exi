@@ -78,24 +78,20 @@ unsafe extern "C" fn dt_system_get(handle: *const c_void) -> ExiPyResult {
 static METHODS: &[ExiPyMethodDef] = &[ExiPyMethodDef::SENTINEL];
 static PROPS: &[ExiPyPropDef] = &[
     ExiPyPropDef {
-        name: b"name\0".as_ptr().cast::<c_char>(),
-        doc: b"Name of the DTD.\0".as_ptr().cast::<c_char>(),
+        name: c"name".as_ptr(),
+        doc: c"Name of the DTD.".as_ptr(),
         get: Some(dt_name_get),
         set: None,
     },
     ExiPyPropDef {
-        name: b"publicId\0".as_ptr().cast::<c_char>(),
-        doc: b"Public identifier of the external subset, or None.\0"
-            .as_ptr()
-            .cast::<c_char>(),
+        name: c"publicId".as_ptr(),
+        doc: c"Public identifier of the external subset, or None.".as_ptr(),
         get: Some(dt_public_get),
         set: None,
     },
     ExiPyPropDef {
-        name: b"systemId\0".as_ptr().cast::<c_char>(),
-        doc: b"System identifier of the external subset, or None.\0"
-            .as_ptr()
-            .cast::<c_char>(),
+        name: c"systemId".as_ptr(),
+        doc: c"System identifier of the external subset, or None.".as_ptr(),
         get: Some(dt_system_get),
         set: None,
     },
@@ -104,8 +100,8 @@ static PROPS: &[ExiPyPropDef] = &[
 
 /// Type descriptor for `exi.dom.DocumentType`.
 pub static TYPE_DEF: ExiPyTypeDef = ExiPyTypeDef {
-    name: b"DocumentType\0".as_ptr().cast::<c_char>(),
-    full_name: b"exi.dom.DocumentType\0".as_ptr().cast::<c_char>(),
+    name: c"DocumentType".as_ptr(),
+    full_name: c"exi.dom.DocumentType".as_ptr(),
     doc: DOC.as_ptr().cast::<c_char>(),
     accepts_stream: false,
     new_fn: Some(dt_new),

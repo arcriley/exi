@@ -215,14 +215,6 @@ pub(crate) unsafe extern "C" fn attrs_free(handle: *mut c_void) {
 pub(crate) unsafe extern "C" fn attrs_len(handle: *const c_void) -> isize {
     unsafe {
         let st = &*handle.cast::<AttributesState>();
-        let r = call_method(st.attrs.as_ptr(), b"__len__\0", &[]);
-        if r.err != ExiPyErr::Ok {
-            return -1;
-        }
-        // call_method returns PyObj(PyLong); wait: let's read __len__
-        // via ExiPyHostOps or return? Wait: host_call_common returns
-        // PyObj for int! We can check dict_foreach or convert!
-        // Even simpler: count via dict_foreach!
         let mut count: isize = 0;
         unsafe extern "C" fn count_cb(
             ctx: *mut c_void,
@@ -235,13 +227,12 @@ pub(crate) unsafe extern "C" fn attrs_len(handle: *const c_void) -> isize {
                 true
             }
         }
-        drop(r);
-        let _ = super::host::dict_foreach(
+        let result = super::host::dict_foreach(
             st.attrs.as_ptr(),
             count_cb,
             (&raw mut count).cast(),
         );
-        count
+        if result.err == ExiPyErr::Ok { count } else { -1 }
     }
 }
 
@@ -531,8 +522,8 @@ static PROPS: &[ExiPyPropDef] = &[ExiPyPropDef::SENTINEL];
 
 /// Type descriptor for `exi.sax.AttributesImpl`.
 pub static TYPE_DEF: ExiPyTypeDef = ExiPyTypeDef {
-    name: b"AttributesImpl\0".as_ptr().cast::<c_char>(),
-    full_name: b"exi.sax.AttributesImpl\0".as_ptr().cast::<c_char>(),
+    name: c"AttributesImpl".as_ptr(),
+    full_name: c"exi.sax.AttributesImpl".as_ptr(),
     doc: DOC.as_ptr().cast::<c_char>(),
     accepts_stream: false,
     new_fn: Some(attrs_new),

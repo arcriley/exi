@@ -156,8 +156,8 @@ static PROPS: &[ExiPyPropDef] = &[ExiPyPropDef::SENTINEL];
 
 /// Type descriptor for `exi.sax.IncrementalParser`.
 pub static TYPE_DEF: ExiPyTypeDef = ExiPyTypeDef {
-    name: b"IncrementalParser\0".as_ptr().cast::<c_char>(),
-    full_name: b"exi.sax.IncrementalParser\0".as_ptr().cast::<c_char>(),
+    name: c"IncrementalParser".as_ptr(),
+    full_name: c"exi.sax.IncrementalParser".as_ptr(),
     doc: DOC.as_ptr().cast::<c_char>(),
     accepts_stream: false,
     new_fn: Some(inc_new),

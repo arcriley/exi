@@ -167,7 +167,7 @@ static METHODS: &[ExiPyMethodDef] = &[
 
 static PROPS: &[ExiPyPropDef] = &[
     ExiPyPropDef {
-        name: b"length\0".as_ptr().cast::<c_char>(),
+        name: c"length".as_ptr(),
         doc: LENGTH_DOC.as_ptr().cast::<c_char>(),
         get: Some(nl_length_get),
         set: None,
@@ -177,8 +177,8 @@ static PROPS: &[ExiPyPropDef] = &[
 
 /// Type descriptor for `exi.dom.NodeList`.
 pub static TYPE_DEF: ExiPyTypeDef = ExiPyTypeDef {
-    name: b"NodeList\0".as_ptr().cast::<c_char>(),
-    full_name: b"exi.dom.NodeList\0".as_ptr().cast::<c_char>(),
+    name: c"NodeList".as_ptr(),
+    full_name: c"exi.dom.NodeList".as_ptr(),
     doc: DOC.as_ptr().cast::<c_char>(),
     accepts_stream: false,
     new_fn: Some(nl_new),

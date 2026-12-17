@@ -385,24 +385,20 @@ static METHODS: &[ExiPyMethodDef] = &[
 
 static PROPS: &[ExiPyPropDef] = &[
     ExiPyPropDef {
-        name: b"data\0".as_ptr().cast::<c_char>(),
-        doc: b"Character data of the Text node.\0".as_ptr().cast::<c_char>(),
+        name: c"data".as_ptr(),
+        doc: c"Character data of the Text node.".as_ptr(),
         get: Some(chardata_get),
         set: Some(chardata_set),
     },
     ExiPyPropDef {
-        name: b"length\0".as_ptr().cast::<c_char>(),
-        doc: b"Number of characters in the Text node.\0"
-            .as_ptr()
-            .cast::<c_char>(),
+        name: c"length".as_ptr(),
+        doc: c"Number of characters in the Text node.".as_ptr(),
         get: Some(chardata_len),
         set: None,
     },
     ExiPyPropDef {
-        name: b"wholeText\0".as_ptr().cast::<c_char>(),
-        doc: b"Concatenated text of all logically adjacent Text nodes.\0"
-            .as_ptr()
-            .cast::<c_char>(),
+        name: c"wholeText".as_ptr(),
+        doc: c"Concatenated text of all logically adjacent Text nodes.".as_ptr(),
         get: Some(text_whole_get),
         set: None,
     },
@@ -411,8 +407,8 @@ static PROPS: &[ExiPyPropDef] = &[
 
 /// Type descriptor for `exi.dom.Text`.
 pub static TYPE_DEF: ExiPyTypeDef = ExiPyTypeDef {
-    name: b"Text\0".as_ptr().cast::<c_char>(),
-    full_name: b"exi.dom.Text\0".as_ptr().cast::<c_char>(),
+    name: c"Text".as_ptr(),
+    full_name: c"exi.dom.Text".as_ptr(),
     doc: DOC.as_ptr().cast::<c_char>(),
     accepts_stream: false,
     new_fn: Some(text_new),

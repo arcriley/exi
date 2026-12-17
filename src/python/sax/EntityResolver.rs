@@ -75,8 +75,8 @@ static PROPS: &[ExiPyPropDef] = &[ExiPyPropDef::SENTINEL];
 
 /// Type descriptor for `exi.sax.EntityResolver`.
 pub static TYPE_DEF: ExiPyTypeDef = ExiPyTypeDef {
-    name: b"EntityResolver\0".as_ptr().cast::<c_char>(),
-    full_name: b"exi.sax.EntityResolver\0".as_ptr().cast::<c_char>(),
+    name: c"EntityResolver".as_ptr(),
+    full_name: c"exi.sax.EntityResolver".as_ptr(),
     doc: DOC.as_ptr().cast::<c_char>(),
     accepts_stream: false,
     new_fn: Some(er_new),

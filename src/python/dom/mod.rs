@@ -430,95 +430,95 @@ static SUBMODULES: &[ExiPyModulePtr] = &[ExiPyModulePtr::NULL];
 
 static CONSTANTS: &[ExiPyConstDef] = &[
     ExiPyConstDef {
-        name: b"ELEMENT_NODE\0".as_ptr().cast::<c_char>(),
+        name: c"ELEMENT_NODE".as_ptr(),
         val: ExiPyVal::int(Node::ELEMENT_NODE),
     },
     ExiPyConstDef {
-        name: b"ATTRIBUTE_NODE\0".as_ptr().cast::<c_char>(),
+        name: c"ATTRIBUTE_NODE".as_ptr(),
         val: ExiPyVal::int(Node::ATTRIBUTE_NODE),
     },
     ExiPyConstDef {
-        name: b"TEXT_NODE\0".as_ptr().cast::<c_char>(),
+        name: c"TEXT_NODE".as_ptr(),
         val: ExiPyVal::int(Node::TEXT_NODE),
     },
     ExiPyConstDef {
-        name: b"CDATA_SECTION_NODE\0".as_ptr().cast::<c_char>(),
+        name: c"CDATA_SECTION_NODE".as_ptr(),
         val: ExiPyVal::int(Node::CDATA_SECTION_NODE),
     },
     ExiPyConstDef {
-        name: b"ENTITY_REFERENCE_NODE\0".as_ptr().cast::<c_char>(),
+        name: c"ENTITY_REFERENCE_NODE".as_ptr(),
         val: ExiPyVal::int(Node::ENTITY_REFERENCE_NODE),
     },
     ExiPyConstDef {
-        name: b"ENTITY_NODE\0".as_ptr().cast::<c_char>(),
+        name: c"ENTITY_NODE".as_ptr(),
         val: ExiPyVal::int(Node::ENTITY_NODE),
     },
     ExiPyConstDef {
-        name: b"PROCESSING_INSTRUCTION_NODE\0".as_ptr().cast::<c_char>(),
+        name: c"PROCESSING_INSTRUCTION_NODE".as_ptr(),
         val: ExiPyVal::int(Node::PROCESSING_INSTRUCTION_NODE),
     },
     ExiPyConstDef {
-        name: b"COMMENT_NODE\0".as_ptr().cast::<c_char>(),
+        name: c"COMMENT_NODE".as_ptr(),
         val: ExiPyVal::int(Node::COMMENT_NODE),
     },
     ExiPyConstDef {
-        name: b"DOCUMENT_NODE\0".as_ptr().cast::<c_char>(),
+        name: c"DOCUMENT_NODE".as_ptr(),
         val: ExiPyVal::int(Node::DOCUMENT_NODE),
     },
     ExiPyConstDef {
-        name: b"DOCUMENT_TYPE_NODE\0".as_ptr().cast::<c_char>(),
+        name: c"DOCUMENT_TYPE_NODE".as_ptr(),
         val: ExiPyVal::int(Node::DOCUMENT_TYPE_NODE),
     },
     ExiPyConstDef {
-        name: b"DOCUMENT_FRAGMENT_NODE\0".as_ptr().cast::<c_char>(),
+        name: c"DOCUMENT_FRAGMENT_NODE".as_ptr(),
         val: ExiPyVal::int(Node::DOCUMENT_FRAGMENT_NODE),
     },
     ExiPyConstDef {
-        name: b"NOTATION_NODE\0".as_ptr().cast::<c_char>(),
+        name: c"NOTATION_NODE".as_ptr(),
         val: ExiPyVal::int(Node::NOTATION_NODE),
     },
     ExiPyConstDef {
-        name: b"INDEX_SIZE_ERR\0".as_ptr().cast::<c_char>(),
+        name: c"INDEX_SIZE_ERR".as_ptr(),
         val: ExiPyVal::int(DOMException::INDEX_SIZE_ERR),
     },
     ExiPyConstDef {
-        name: b"HIERARCHY_REQUEST_ERR\0".as_ptr().cast::<c_char>(),
+        name: c"HIERARCHY_REQUEST_ERR".as_ptr(),
         val: ExiPyVal::int(DOMException::HIERARCHY_REQUEST_ERR),
     },
     ExiPyConstDef {
-        name: b"WRONG_DOCUMENT_ERR\0".as_ptr().cast::<c_char>(),
+        name: c"WRONG_DOCUMENT_ERR".as_ptr(),
         val: ExiPyVal::int(DOMException::WRONG_DOCUMENT_ERR),
     },
     ExiPyConstDef {
-        name: b"INVALID_CHARACTER_ERR\0".as_ptr().cast::<c_char>(),
+        name: c"INVALID_CHARACTER_ERR".as_ptr(),
         val: ExiPyVal::int(DOMException::INVALID_CHARACTER_ERR),
     },
     ExiPyConstDef {
-        name: b"NOT_FOUND_ERR\0".as_ptr().cast::<c_char>(),
+        name: c"NOT_FOUND_ERR".as_ptr(),
         val: ExiPyVal::int(DOMException::NOT_FOUND_ERR),
     },
     ExiPyConstDef {
-        name: b"NOT_SUPPORTED_ERR\0".as_ptr().cast::<c_char>(),
+        name: c"NOT_SUPPORTED_ERR".as_ptr(),
         val: ExiPyVal::int(DOMException::NOT_SUPPORTED_ERR),
     },
     ExiPyConstDef {
-        name: b"INUSE_ATTRIBUTE_ERR\0".as_ptr().cast::<c_char>(),
+        name: c"INUSE_ATTRIBUTE_ERR".as_ptr(),
         val: ExiPyVal::int(DOMException::INUSE_ATTRIBUTE_ERR),
     },
     ExiPyConstDef {
-        name: b"INVALID_STATE_ERR\0".as_ptr().cast::<c_char>(),
+        name: c"INVALID_STATE_ERR".as_ptr(),
         val: ExiPyVal::int(DOMException::INVALID_STATE_ERR),
     },
     ExiPyConstDef {
-        name: b"SYNTAX_ERR\0".as_ptr().cast::<c_char>(),
+        name: c"SYNTAX_ERR".as_ptr(),
         val: ExiPyVal::int(DOMException::SYNTAX_ERR),
     },
     ExiPyConstDef {
-        name: b"NAMESPACE_ERR\0".as_ptr().cast::<c_char>(),
+        name: c"NAMESPACE_ERR".as_ptr(),
         val: ExiPyVal::int(DOMException::NAMESPACE_ERR),
     },
     ExiPyConstDef {
-        name: b"VALIDATION_ERR\0".as_ptr().cast::<c_char>(),
+        name: c"VALIDATION_ERR".as_ptr(),
         val: ExiPyVal::int(DOMException::VALIDATION_ERR),
     },
     ExiPyConstDef::SENTINEL,
@@ -526,8 +526,8 @@ static CONSTANTS: &[ExiPyConstDef] = &[
 
 /// Descriptor for the `exi.dom` submodule.
 pub static MODULE: ExiPyModuleDef = ExiPyModuleDef {
-    name: b"dom\0".as_ptr().cast::<c_char>(),
-    full_name: b"exi.dom\0".as_ptr().cast::<c_char>(),
+    name: c"dom".as_ptr(),
+    full_name: c"exi.dom".as_ptr(),
     doc: DOM_DOC.as_ptr().cast::<c_char>(),
     methods: METHODS.as_ptr(),
     types: TYPES.as_ptr(),

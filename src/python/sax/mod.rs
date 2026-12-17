@@ -496,35 +496,35 @@ static SUBMODULES: &[ExiPyModulePtr] = &[ExiPyModulePtr::NULL];
 
 static CONSTANTS: &[ExiPyConstDef] = &[
     ExiPyConstDef {
-        name: b"feature_namespaces\0".as_ptr().cast::<c_char>(),
+        name: c"feature_namespaces".as_ptr(),
         val: ExiPyVal::static_str(FEATURE_NAMESPACES),
     },
     ExiPyConstDef {
-        name: b"feature_namespace_prefixes\0".as_ptr().cast::<c_char>(),
+        name: c"feature_namespace_prefixes".as_ptr(),
         val: ExiPyVal::static_str(FEATURE_NAMESPACE_PREFIXES),
     },
     ExiPyConstDef {
-        name: b"feature_string_interning\0".as_ptr().cast::<c_char>(),
+        name: c"feature_string_interning".as_ptr(),
         val: ExiPyVal::static_str(FEATURE_STRING_INTERNING),
     },
     ExiPyConstDef {
-        name: b"feature_validation\0".as_ptr().cast::<c_char>(),
+        name: c"feature_validation".as_ptr(),
         val: ExiPyVal::static_str(FEATURE_VALIDATION),
     },
     ExiPyConstDef {
-        name: b"feature_external_ges\0".as_ptr().cast::<c_char>(),
+        name: c"feature_external_ges".as_ptr(),
         val: ExiPyVal::static_str(FEATURE_EXTERNAL_GES),
     },
     ExiPyConstDef {
-        name: b"feature_external_pes\0".as_ptr().cast::<c_char>(),
+        name: c"feature_external_pes".as_ptr(),
         val: ExiPyVal::static_str(FEATURE_EXTERNAL_PES),
     },
     ExiPyConstDef {
-        name: b"property_lexical_handler\0".as_ptr().cast::<c_char>(),
+        name: c"property_lexical_handler".as_ptr(),
         val: ExiPyVal::static_str(PROPERTY_LEXICAL_HANDLER),
     },
     ExiPyConstDef {
-        name: b"property_encoding\0".as_ptr().cast::<c_char>(),
+        name: c"property_encoding".as_ptr(),
         val: ExiPyVal::static_str(PROPERTY_ENCODING),
     },
     ExiPyConstDef::SENTINEL,
@@ -532,8 +532,8 @@ static CONSTANTS: &[ExiPyConstDef] = &[
 
 /// Descriptor for the `exi.sax` submodule.
 pub static MODULE: ExiPyModuleDef = ExiPyModuleDef {
-    name: b"sax\0".as_ptr().cast::<c_char>(),
-    full_name: b"exi.sax\0".as_ptr().cast::<c_char>(),
+    name: c"sax".as_ptr(),
+    full_name: c"exi.sax".as_ptr(),
     doc: SAX_DOC.as_ptr().cast::<c_char>(),
     methods: METHODS.as_ptr(),
     types: TYPES.as_ptr(),

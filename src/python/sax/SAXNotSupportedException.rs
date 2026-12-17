@@ -22,8 +22,8 @@ static PROPS: &[ExiPyPropDef] = &[ExiPyPropDef::SENTINEL];
 
 /// Type descriptor for `exi.sax.SAXNotSupportedException`.
 pub static TYPE_DEF: ExiPyTypeDef = ExiPyTypeDef {
-    name: b"SAXNotSupportedException\0".as_ptr().cast::<c_char>(),
-    full_name: b"exi.sax.SAXNotSupportedException\0".as_ptr().cast::<c_char>(),
+    name: c"SAXNotSupportedException".as_ptr(),
+    full_name: c"exi.sax.SAXNotSupportedException".as_ptr(),
     doc: DOC.as_ptr().cast::<c_char>(),
     accepts_stream: false,
     new_fn: None,

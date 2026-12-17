@@ -713,6 +713,7 @@ fn xmlns_attribute_after_flush_keeps_the_prefix() -> exi::Result<()> {
 ))]
 #[test]
 fn streams_with_mixed_headers_and_codings() -> exi::Result<()> {
+    let stream_text = |i| format!("stream {i}");
     let strings = GlobalStrings::new(GlobalConfig::new())?;
     let set = GrammarSet::schemaless();
     let grammars = set.attach(&strings)?;
@@ -768,10 +769,6 @@ fn streams_with_mixed_headers_and_codings() -> exi::Result<()> {
     };
     assert_eq!(e.kind(), ErrorKind::Truncated);
     Ok(())
-}
-
-fn stream_text(i: usize) -> String {
-    format!("stream {i}")
 }
 
 /// One step of a canonical-EXI test document.

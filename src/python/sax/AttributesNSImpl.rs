@@ -380,8 +380,8 @@ static PROPS: &[ExiPyPropDef] = &[ExiPyPropDef::SENTINEL];
 
 /// Type descriptor for `exi.sax.AttributesNSImpl`.
 pub static TYPE_DEF: ExiPyTypeDef = ExiPyTypeDef {
-    name: b"AttributesNSImpl\0".as_ptr().cast::<c_char>(),
-    full_name: b"exi.sax.AttributesNSImpl\0".as_ptr().cast::<c_char>(),
+    name: c"AttributesNSImpl".as_ptr(),
+    full_name: c"exi.sax.AttributesNSImpl".as_ptr(),
     doc: DOC.as_ptr().cast::<c_char>(),
     accepts_stream: false,
     new_fn: Some(attrs_ns_new),

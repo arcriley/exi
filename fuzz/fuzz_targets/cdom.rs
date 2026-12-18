@@ -27,6 +27,10 @@ const PREFIXES: &[&str] = &["x", "y", "xml", "xmlns", ""];
 
 /// More nodes than this and copies stop: each can double the document.
 const MAX_NODES: usize = 4000;
+/// Text a node may hold and still be copied: a copy merged into the
+/// text it came from doubles it, so copies alone grow text without
+/// bound.
+const MAX_COPY_TEXT: usize = 1 << 16;
 
 struct Input<'a>(&'a [u8]);
 
@@ -224,7 +228,7 @@ unsafe fn shape(mut n: exiNodePtr) -> Vec<String> {
                         _ => out.push(format!(
                             "{kind} {} {}",
                             cstr((*n).name),
-                            cstr((*n).content)
+                            as_read(kind, &cstr((*n).content))
                         )),
                     }
                 }
@@ -236,6 +240,17 @@ unsafe fn shape(mut n: exiNodePtr) -> Vec<String> {
         out.push(format!("text {text}"));
     }
     out
+}
+
+/// Comment or PI content as XML text reads it back: line ends become
+/// LF (XML 2.11), and PI data loses the white space that parts it from
+/// the target (XML 2.6). Neither can be escaped.
+fn as_read(kind: c_int, s: &str) -> String {
+    let s = s.replace("\r\n", "\n").replace('\r', "\n");
+    match kind {
+        EXI_PI_NODE => s.trim_start_matches([' ', '\t', '\n']).into(),
+        _ => s,
+    }
 }
 
 /// A length up to that of `t`: `…Len` calls read only that far.
@@ -460,6 +475,12 @@ fuzz_target!(|data: &[u8]| {
                 8 => {
                     let Some(n) = node else { continue };
                     if live.nodes.len() + live.attrs.len() > MAX_NODES {
+                        continue;
+                    }
+                    let t = exiNodeGetContent(n);
+                    let big = cstr(t).len() > MAX_COPY_TEXT;
+                    free_text(t);
+                    if big {
                         continue;
                     }
                     let ext = inp.byte0() as c_int % 3;

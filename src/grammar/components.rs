@@ -721,6 +721,13 @@ struct Frag {
     last: BTreeSet<usize>,
 }
 
+/// `a ∪ b`, adding the smaller set to the larger.
+fn union(a: BTreeSet<usize>, b: BTreeSet<usize>) -> BTreeSet<usize> {
+    let (mut big, small) = if a.len() < b.len() { (b, a) } else { (a, b) };
+    big.extend(small);
+    big
+}
+
 impl Glushkov {
     fn order(&self, k: &TermKey) -> usize {
         self.seen.get(&k.order_key()).copied().unwrap_or(usize::MAX)
@@ -734,30 +741,29 @@ impl Glushkov {
         for &l in &a.last {
             self.follow[l].extend(b.first.iter().copied());
         }
-        let first = if a.nullable {
-            a.first.union(&b.first).copied().collect()
-        } else {
-            a.first
-        };
-        let last = if b.nullable {
-            a.last.union(&b.last).copied().collect()
-        } else {
-            b.last
-        };
+        let first = if a.nullable { union(a.first, b.first) } else { a.first };
+        let last = if b.nullable { union(a.last, b.last) } else { b.last };
         Frag { nullable: a.nullable && b.nullable, first, last }
     }
 
-    fn particle(&mut self, p: &Particle, cap: usize) -> Result<Frag> {
+    /// `ErrorKind::Limit` once the positions pass `cap`.
+    fn room(&self, cap: usize) -> Result<()> {
         if self.keys.len() > cap {
             return Err(Error::new(
                 ErrorKind::Limit,
                 "a content model with more states than max_states",
             ));
         }
+        Ok(())
+    }
+
+    fn particle(&mut self, p: &Particle, cap: usize) -> Result<Frag> {
+        self.room(cap)?;
         let mut out = Self::empty();
         for _ in 0..p.min {
             let t = self.term(&p.term, cap)?;
             out = self.seq(out, t);
+            self.room(cap)?;
         }
         match p.max {
             None => {
@@ -771,12 +777,21 @@ impl Glushkov {
                 out = self.seq(out, star);
             }
             Some(max) => {
-                // Up to max − min more copies, each optional: t? t? t?
+                // Up to max − min more copies, nested: (t (t (t)?)?)?.
+                // The same language as t? t? t?, where each copy would
+                // follow every later one, but each copy is followed
+                // only by the next, so the work grows with the copies
+                // and not their cube.
+                let mut copies = Vec::new();
                 for _ in p.min..max {
-                    let t = self.term(&p.term, cap)?;
-                    let opt = Frag { nullable: true, ..t };
-                    out = self.seq(out, opt);
+                    copies.push(self.term(&p.term, cap)?);
+                    self.room(cap)?;
                 }
+                let mut rest = Self::empty();
+                for t in copies.into_iter().rev() {
+                    rest = Frag { nullable: true, ..self.seq(t, rest) };
+                }
+                out = self.seq(out, rest);
             }
         }
         Ok(out)

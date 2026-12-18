@@ -1276,3 +1276,37 @@ fn char_set_size_limit() {
     );
     assert_eq!(char_set("[\u{100}-\u{17F}][\u{180}-\u{1FF}]"), None);
 }
+
+#[test]
+fn large_max_occurs_compile_quickly() {
+    // Optional copies are nested, t{0,k} as (t (t …)?)?, so each copy
+    // is followed only by the next: flat, t? t? … t?, each copy follows
+    // every later one and the work grows with the cube of k.
+    let body = |n: &str| {
+        format!(
+            r#"<xs:element name="r"><xs:complexType><xs:sequence>
+              <xs:element name="a" maxOccurs="{n}"/>
+              <xs:element name="b" minOccurs="0" maxOccurs="2"/>
+            </xs:sequence></xs:complexType></xs:element>"#
+        )
+    };
+    let start = std::time::Instant::now();
+    let set = XsdCompiler::new()
+        .document("s.xsd", &schema("", &body("20000")))
+        .compile("s.xsd")
+        .unwrap();
+    assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+    let a = "<a/>".repeat(20000);
+    assert!(fits(&set, &format!("<r>{a}<b/><b/></r>")));
+    assert!(fits(&set, "<r><a/><a/></r>"));
+    assert!(!fits(&set, &format!("<r>{a}<a/></r>")));
+    assert!(!fits(&set, "<r><b/></r>"));
+    // Past max_states, an error and not a long loop.
+    for n in ["70000", "18446744073709551615"] {
+        let err = XsdCompiler::new()
+            .document("s.xsd", &schema("", &body(n)))
+            .compile("s.xsd")
+            .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Limit, "{n}");
+    }
+}

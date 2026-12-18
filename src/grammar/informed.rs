@@ -851,35 +851,18 @@ fn minimize(states: &[Vec<Prod>]) -> Vec<Vec<Prod>> {
         }
         q
     };
+    // States with the same productions, `next` aside, start in one
+    // block.
     let mut block: Vec<u32> = alloc::vec![0; n];
-    let mut count = 1;
-    loop {
-        let mut ids: HashMap<
-            Vec<(Prod, u32)>,
-            u32,
-            rustc_hash::FxBuildHasher,
-        > = HashMap::with_hasher(rustc_hash::FxBuildHasher);
-        let mut next_block = alloc::vec![0u32; n];
+    {
+        let mut ids: HashMap<Vec<Prod>, u32, rustc_hash::FxBuildHasher> =
+            HashMap::with_hasher(rustc_hash::FxBuildHasher);
         for (i, st) in states.iter().enumerate() {
-            let sig: Vec<(Prod, u32)> = st
-                .iter()
-                .map(|p| {
-                    (
-                        shape(p),
-                        next_of(p).map_or(u32::MAX, |x| block[x as usize]),
-                    )
-                })
-                .collect();
             let k = ids.len() as u32;
-            next_block[i] = *ids.entry(sig).or_insert(k);
+            block[i] = *ids.entry(st.iter().map(shape).collect()).or_insert(k);
         }
-        let new_count = ids.len();
-        block = next_block;
-        if new_count == count {
-            break;
-        }
-        count = new_count;
     }
+    let count = refine(states, &mut block);
     if count == n {
         return states.to_vec();
     }
@@ -920,6 +903,103 @@ fn minimize(states: &[Vec<Prod>]) -> Vec<Vec<Prod>> {
         }
     }
     out.into_iter().map(|s| s.expect("every block has a state")).collect()
+}
+
+/// Splits the blocks of `block` until the states of each block go,
+/// production by production, to the same blocks; returns the number of
+/// blocks. Hopcroft's method: each block that splits is checked again
+/// through its smaller half only, so the work grows as m log n, where
+/// Moore's (split everything, repeat until nothing splits) takes a
+/// round for each state of a chain.
+///
+/// A production's label is its index in its state. The states of a
+/// block share their productions' shapes, so either all of them have a
+/// `next` at an index or none does.
+fn refine(states: &[Vec<Prod>], block: &mut [u32]) -> usize {
+    let n = states.len();
+    // Edges into each state: (label, source).
+    let mut into: Vec<Vec<(u32, u32)>> = alloc::vec![Vec::new(); n];
+    for (i, st) in states.iter().enumerate() {
+        for (l, p) in st.iter().enumerate() {
+            if let Some(t) = next_of(p) {
+                into[t as usize].push((l as u32, i as u32));
+            }
+        }
+    }
+    // The blocks as ranges of `elems`; `marked` states sit at the
+    // front of their block's range.
+    let count = block.iter().map(|&b| b as usize + 1).max().unwrap_or(0);
+    let mut elems: Vec<u32> = (0..n as u32).collect();
+    elems.sort_by_key(|&s| block[s as usize]);
+    let mut loc = alloc::vec![0u32; n];
+    let mut start = alloc::vec![0u32; count];
+    let mut end = alloc::vec![0u32; count];
+    for (i, &s) in elems.iter().enumerate() {
+        loc[s as usize] = i as u32;
+        let b = block[s as usize] as usize;
+        if end[b] == 0 {
+            start[b] = i as u32;
+        }
+        end[b] = i as u32 + 1;
+    }
+    let mut marked = alloc::vec![0u32; count];
+    let mut waiting: Vec<u32> = (0..count as u32).collect();
+    let mut in_waiting = alloc::vec![true; count];
+    let mut edges: Vec<(u32, u32)> = Vec::new();
+    let mut touched: Vec<u32> = Vec::new();
+    while let Some(c) = waiting.pop() {
+        in_waiting[c as usize] = false;
+        edges.clear();
+        for &t in &elems[start[c as usize] as usize..end[c as usize] as usize]
+        {
+            edges.extend_from_slice(&into[t as usize]);
+        }
+        edges.sort_unstable();
+        for same in edges.chunk_by(|x, y| x.0 == y.0) {
+            for &(_, s) in same {
+                let b = block[s as usize] as usize;
+                let i = loc[s as usize];
+                let j = start[b] + marked[b];
+                if i < j {
+                    continue;
+                }
+                let other = elems[j as usize];
+                elems.swap(i as usize, j as usize);
+                loc[other as usize] = i;
+                loc[s as usize] = j;
+                if marked[b] == 0 {
+                    touched.push(b as u32);
+                }
+                marked[b] += 1;
+            }
+            for b in touched.drain(..) {
+                let b = b as usize;
+                let m = core::mem::take(&mut marked[b]);
+                if m == end[b] - start[b] {
+                    continue;
+                }
+                // The marked states become a new block.
+                let nb = start.len() as u32;
+                start.push(start[b]);
+                end.push(start[b] + m);
+                marked.push(0);
+                start[b] += m;
+                let (lo, hi) = (start[nb as usize], end[nb as usize]);
+                for &s in &elems[lo as usize..hi as usize] {
+                    block[s as usize] = nb;
+                }
+                let small = if in_waiting[b] || m <= end[b] - start[b] {
+                    nb
+                } else {
+                    b as u32
+                };
+                in_waiting.push(false);
+                waiting.push(small);
+                in_waiting[small as usize] = true;
+            }
+        }
+    }
+    start.len()
 }
 
 fn rank(p: &Prod) -> u8 {

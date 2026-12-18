@@ -589,4 +589,24 @@ mod tests {
         assert!(a.dm().arena.text.is_empty(), "removed or moved out");
         assert_eq!(b.content(u), long, "u took its text along");
     }
+
+    /// A copy that fails frees the nodes it made (found by fuzzing: an
+    /// element in no namespace that declares a default one cannot be
+    /// copied, and each try left nodes in the C API's nursery).
+    #[test]
+    fn failed_copy_leaves_no_node() {
+        let strings = GlobalStrings::new(GlobalConfig::new()).unwrap();
+        let mut a = Document::new(&strings);
+        let el = a.new_element("c").unwrap();
+        let t = a.new_text("t");
+        a.append_child(el, t).unwrap();
+        // What `exiSetNs(el, NULL)` can leave.
+        let raw = a.p(el).cast::<crate::dom::raw::RawNode>();
+        a.declare_raw(raw, None, "urn:y").unwrap();
+        let live = |d: &mut Document| d.dm().ptrs.len() - d.dm().free.len();
+        let before = live(&mut a);
+        assert!(a.copy(el, true).is_err());
+        assert!(a.copy(el, false).is_err());
+        assert_eq!(live(&mut a), before);
+    }
 }

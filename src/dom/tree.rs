@@ -1392,14 +1392,18 @@ impl<'g> Document<'g> {
         let c = unsafe { self.copy_node(src_strings, src, deep)? };
         // SAFETY: the new copy.
         if unsafe { (*c).r#type } == EXI_ELEMENT_NODE {
-            self.fix_ns_tree(
-                c as *mut RawNode,
-                Declare::At(c as *mut RawNode),
-            )?;
+            let el = c as *mut RawNode;
+            if let Err(e) = self.fix_ns_tree(el, Declare::At(el)) {
+                // SAFETY: the new copy, unlinked.
+                unsafe { self.free_raw(c) };
+                return Err(e);
+            }
         }
         Ok(c)
     }
 
+    /// A copy of `src`; one that fails frees what it made.
+    ///
     /// # Safety
     ///
     /// As [`copy_raw`](Self::copy_raw).
@@ -1409,6 +1413,27 @@ impl<'g> Document<'g> {
         src: *mut RawCommon,
         deep: bool,
     ) -> Result<*mut RawCommon> {
+        let mut made = ptr::null_mut();
+        // SAFETY: the caller's contract.
+        let r = unsafe { self.copy_into(src_strings, src, deep, &mut made) };
+        if r.is_err() && !made.is_null() {
+            // SAFETY: the new node, unlinked.
+            unsafe { self.free_raw(made) };
+        }
+        r
+    }
+
+    /// # Safety
+    ///
+    /// As [`copy_raw`](Self::copy_raw). `made` gets the new node as
+    /// soon as there is one.
+    unsafe fn copy_into(
+        &mut self,
+        src_strings: &GlobalStrings,
+        src: *mut RawCommon,
+        deep: bool,
+        made: &mut *mut RawCommon,
+    ) -> Result<*mut RawCommon> {
         // SAFETY: reads of the live source; the new nodes are ours.
         unsafe {
             let t = (*src).r#type;
@@ -1417,6 +1442,7 @@ impl<'g> Document<'g> {
                 EXI_ELEMENT_NODE => {
                     let s = src as *mut RawNode;
                     let e = self.alloc_node(EXI_ELEMENT_NODE);
+                    *made = e;
                     let (u, l) = ((*s).uriId, (*s).localId);
                     if same && u != NO_ID && l != NO_ID {
                         let (uid, lid) =
@@ -1467,6 +1493,7 @@ impl<'g> Document<'g> {
                 EXI_ATTRIBUTE_NODE => {
                     let sa = src as *mut RawAttr;
                     let a = self.alloc_attr();
+                    *made = a;
                     let (u, l) = ((*sa).uriId, (*sa).localId);
                     if same && u != NO_ID && l != NO_ID {
                         let (uid, lid) =

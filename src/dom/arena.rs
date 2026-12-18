@@ -14,9 +14,12 @@
 //! Node addresses never move once allocated, so C pointers (`exiNodePtr`,
 //! `exiAttrPtr`) remain valid across growth, unlinking and
 //! [`Document::adopt`](super::Document::adopt). Each chunk counts how many
-//! live nodes still reside in it (`live`) and whether its creating document
-//! is still alive (`has_owner`). When a document with no adopted nodes is
-//! dropped, every chunk it allocated is freed directly in `O(chunks)`.
+//! live nodes still reside in it (`live`) and which arena made it,
+//! while that arena's document is alive (`owner`). A node freed in
+//! another document gives its slot back to the owner, which may
+//! otherwise never reuse it: the C API's nursery lives as long as its
+//! thread. When a document with no adopted nodes is dropped, every
+//! chunk it allocated is freed directly in `O(chunks)`.
 
 use alloc::vec::Vec;
 use core::alloc::Layout;
@@ -25,7 +28,7 @@ use core::ptr;
 
 use super::raw::{
     AttrBox, EXI_ATTRIBUTE_NODE, EXI_DTD_NODE, EXI_ELEMENT_NODE, ElemBox,
-    NodeBox, RawCommon,
+    ExiElementType, NodeBox, RawCommon,
 };
 
 #[repr(C, align(8))]
@@ -36,8 +39,10 @@ pub(crate) struct ChunkHeader {
     pos: usize,
     /// Live nodes in this chunk across all documents.
     live: u32,
-    /// True while the document that allocated this chunk is still alive.
-    has_owner: bool,
+    /// The arena that allocated this chunk while its document is
+    /// alive, else null. Arenas live in a document's heap block and
+    /// never move.
+    owner: *mut NodeArena,
 }
 
 const HDR_BYTES: usize = size_of::<ChunkHeader>();
@@ -171,7 +176,7 @@ pub fn release_cache() {
 /// A chunk of at least `min_bytes`, not zeroed: every node is written
 /// whole with `ptr::write` before anything reads it, so filling the
 /// chunk first would only double the memory traffic of building a tree.
-fn alloc_chunk(min_bytes: usize) -> *mut ChunkHeader {
+fn alloc_chunk(min_bytes: usize, owner: *mut NodeArena) -> *mut ChunkHeader {
     let words = min_bytes.div_ceil(8);
     let hdr = block_alloc(words * 8) as *mut ChunkHeader;
     // SAFETY: `hdr` is freshly allocated with `words * 8 >= HDR_BYTES` bytes
@@ -179,12 +184,7 @@ fn alloc_chunk(min_bytes: usize) -> *mut ChunkHeader {
     unsafe {
         ptr::write(
             hdr,
-            ChunkHeader {
-                cap_u64s: words,
-                pos: HDR_BYTES,
-                live: 0,
-                has_owner: true,
-            },
+            ChunkHeader { cap_u64s: words, pos: HDR_BYTES, live: 0, owner },
         );
     }
     hdr
@@ -192,7 +192,7 @@ fn alloc_chunk(min_bytes: usize) -> *mut ChunkHeader {
 
 /// # Safety
 ///
-/// `hdr` came from [`alloc_chunk`], has `live == 0` and `!has_owner`, and
+/// `hdr` came from [`alloc_chunk`], has `live == 0` and no owner, and
 /// is never used again.
 unsafe fn free_chunk(hdr: *mut ChunkHeader) {
     // SAFETY: `hdr` came from `alloc_chunk`, `cap_u64s` words long.
@@ -229,6 +229,11 @@ pub(crate) struct NodeArena {
     text: Vec<(*mut u8, usize)>,
     /// Next free byte in the active text chunk.
     text_pos: usize,
+    /// This arena where its document's heap block holds it, set once
+    /// by [`settle`](Self::settle): the owner of the chunks it makes.
+    /// Taken from the block's own pointer, so borrows of the document
+    /// made later leave it valid.
+    home: *mut NodeArena,
 }
 
 /// Text up to this many bytes goes in the text arena; longer text gets
@@ -246,7 +251,19 @@ impl NodeArena {
             free_node: Vec::new(),
             text: Vec::new(),
             text_pos: 0,
+            home: ptr::null_mut(),
         }
+    }
+
+    /// Records where the arena lives, before it makes any chunk.
+    ///
+    /// # Safety
+    ///
+    /// `this` is the arena in its document's heap block, which never
+    /// moves.
+    pub unsafe fn settle(this: *mut NodeArena) {
+        // SAFETY: the caller's contract.
+        unsafe { (*this).home = this };
     }
 
     /// A NUL-terminated copy of `s` (at most [`TEXT_MAX`] bytes), alive
@@ -327,7 +344,7 @@ impl NodeArena {
     #[cold]
     fn bump_slow(&mut self, bytes: usize, live_add: u32) -> *mut u8 {
         let size = self.next_chunk_bytes(bytes);
-        let hdr = alloc_chunk(size);
+        let hdr = alloc_chunk(size, self.home);
         self.chunks.push(hdr);
         // SAFETY: `size >= HDR_BYTES + bytes`.
         unsafe {
@@ -440,23 +457,42 @@ impl NodeArena {
                 return;
             };
             (*hdr).live -= 1;
-            if owned {
-                match kind {
-                    EXI_ELEMENT_NODE => {
-                        self.free_elem.push((p as *mut ElemBox, hdr));
-                    }
-                    EXI_ATTRIBUTE_NODE => {
-                        self.free_attr.push((p as *mut AttrBox, hdr));
-                    }
-                    _ => {
-                        self.free_node.push((p as *mut NodeBox, hdr));
-                    }
-                }
+            let owner = if owned {
+                self
             } else {
                 self.leave_foreign(hdr);
-                if (*hdr).live == 0 && !(*hdr).has_owner {
-                    free_chunk(hdr);
+                let owner = (*hdr).owner;
+                if owner.is_null() {
+                    if (*hdr).live == 0 {
+                        free_chunk(hdr);
+                    }
+                    return;
                 }
+                // The owner takes the slot back to reuse: documents are
+                // not `Send`, so it is on this thread.
+                &mut *owner
+            };
+            owner.reuse(kind, p, hdr);
+        }
+    }
+
+    /// Lists the free slot `p` of kind `kind` in this arena's chunk
+    /// `hdr`.
+    fn reuse(
+        &mut self,
+        kind: ExiElementType,
+        p: *mut RawCommon,
+        hdr: *mut ChunkHeader,
+    ) {
+        match kind {
+            EXI_ELEMENT_NODE => {
+                self.free_elem.push((p as *mut ElemBox, hdr));
+            }
+            EXI_ATTRIBUTE_NODE => {
+                self.free_attr.push((p as *mut AttrBox, hdr));
+            }
+            _ => {
+                self.free_node.push((p as *mut NodeBox, hdr));
             }
         }
     }
@@ -520,19 +556,24 @@ impl NodeArena {
             }
             for &p in ptrs.iter().skip(1) {
                 if !p.is_null() && (*p).r#type != EXI_DTD_NODE {
-                    if let Some((hdr, _)) = self.find_chunk(p) {
+                    if let Some((hdr, owned)) = self.find_chunk(p) {
                         (*hdr).live -= 1;
+                        let owner = (*hdr).owner;
+                        if !owned && !owner.is_null() {
+                            // As in `free_slot`.
+                            (*owner).reuse((*p).r#type, p, hdr);
+                        }
                     }
                 }
             }
             for hdr in self.chunks.drain(..) {
-                (*hdr).has_owner = false;
+                (*hdr).owner = ptr::null_mut();
                 if (*hdr).live == 0 {
                     free_chunk(hdr);
                 }
             }
             for (hdr, _) in self.foreign.drain(..) {
-                if (*hdr).live == 0 && !(*hdr).has_owner {
+                if (*hdr).live == 0 && (*hdr).owner.is_null() {
                     free_chunk(hdr);
                 }
             }
@@ -588,6 +629,27 @@ mod tests {
         a.drop_unused_text();
         assert!(a.dm().arena.text.is_empty(), "removed or moved out");
         assert_eq!(b.content(u), long, "u took its text along");
+    }
+
+    /// A node freed in another document gives its slot back to the
+    /// document that made it (found by fuzzing: nodes made with no
+    /// document and moved into one grew the C API's nursery without
+    /// end, which never reused their slots).
+    #[test]
+    fn slots_freed_elsewhere_are_reused() {
+        let strings = GlobalStrings::new(GlobalConfig::new()).unwrap();
+        let mut a = Document::new(&strings);
+        let keep = a.new_text("keep");
+        for _ in 0..10_000 {
+            let mut b = Document::new(&strings);
+            let t = a.new_text("t");
+            let e = a.new_element("e").unwrap();
+            let t = b.adopt(&mut a, t).unwrap();
+            b.adopt(&mut a, e).unwrap();
+            b.remove(t);
+        }
+        assert_eq!(a.dm().arena.chunks.len(), 1);
+        assert_eq!(a.content(keep), "keep");
     }
 
     /// A copy that fails frees the nodes it made (found by fuzzing: an

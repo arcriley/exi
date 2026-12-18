@@ -367,6 +367,7 @@ impl<'g> Document<'g> {
             (*p).raw.doc = p as *mut RawDoc;
             (*p).ptrs.push(p as *mut RawCommon);
             (*p).gens.push(0);
+            NodeArena::settle(&raw mut (*p).arena);
         }
         Document {
             inner: NonNull::new(p).expect("Box is not null"),

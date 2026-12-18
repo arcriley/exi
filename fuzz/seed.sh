@@ -4,7 +4,7 @@
 # prepended. Run from the repository root; the corpus is git-ignored.
 set -eu
 c=fuzz/corpus
-mkdir -p $c/xml $c/exi $c/exig $c/xsd $c/roundtrip $c/learn
+mkdir -p $c/xml $c/exi $c/exig $c/xsd $c/roundtrip $c/learn $c/cdom
 
 # $1 target, $2 flags byte (octal, or "" for none), then files.
 add() {
@@ -24,12 +24,13 @@ xml=$(find fixtures/input fixtures/w3c/data -type f \( -name '*.xml' -o -name '*
 add xml 0 $xml
 add roundtrip 0 $xml
 add learn 0 $xml
+add cdom "" $xml
 add exi 0 $(find fixtures/exificient -name '*.exi' ! -name '*complex*' 2>/dev/null) \
     $(find fixtures/w3c/data -name '*.exi' 2>/dev/null | head -400)
 add exi 1 $(find fixtures/exificient -name '*complex*.exi' 2>/dev/null)
 add exig "" fixtures/input/*.exig schemas/*.exig
 add xsd "" $(find fixtures/input -name '*.xsd') $(find fixtures/w3c/data -name '*.xsd' 2>/dev/null | head -400)
 
-for t in xml exi exig xsd roundtrip learn; do
+for t in xml exi exig xsd roundtrip learn cdom; do
     printf '%-10s %s\n' $t "$(ls $c/$t | wc -l)"
 done

@@ -10,7 +10,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-exi = { path = "..", features = ["dom", "xsd"] }
+exi = { path = "..", features = ["dom", "xsd", "capi"] }
 
 # Its own workspace, so the crate's builds never see it.
 [workspace]
@@ -57,6 +57,13 @@ bench = false
 [[bin]]
 name = "learn"
 path = "fuzz_targets/learn.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cdom"
+path = "fuzz_targets/cdom.rs"
 test = false
 doc = false
 bench = false

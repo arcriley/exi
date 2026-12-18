@@ -27,6 +27,7 @@ doing the same thing agree:
 | `xsd` | XSD document | what compiles survives the `.exig` round trip |
 | `roundtrip` | flags byte, XML text | tree to schema-less EXI in each coding and back keeps elements, attributes and text |
 | `learn` | flags byte, XML text | a learned schema compiles to the same digest as its grammars, and encodes its example strictly with the same content |
+| `cdom` | XML text, NUL, calls | the C DOM used as a C program uses it: calls chosen by the input make, move, copy, change and free nodes, attributes and namespaces in two documents, each within its contract; the XML text written at the end reads back to the same tree. `CDOM_TRACE=1` prints the calls when replaying |
 
 The first byte of the targets with flags chooses the options: the
 XML reader's reporting, the schema, the size of the pieces, the coding,

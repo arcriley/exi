@@ -863,6 +863,11 @@ fn plain_text(d: &Document<'_>, n: NodeId) -> Option<String> {
 ///     assert_eq!(exiAddChild(a, b), b);
 ///     assert_eq!((*a).last, b);
 ///     assert!(exiAddChild(a, a).is_null());
+///     let c = exiParseDoc(s!("<c>x</c>"));
+///     let t = (*exiDocGetRootElement(c)).children;
+///     assert_eq!(exiAddChild(exiDocGetRootElement(c), t), t);   // already last: stays
+///     assert_eq!(text(exiNodeGetContent(t)), "x");
+///     exiFreeDoc(c);
 ///     exiFreeDoc(d);
 /// }
 /// ```
@@ -884,6 +889,10 @@ pub unsafe extern "C" fn exiAddChild(
             return ptr::null_mut();
         };
         if let Some(t) = plain_text(&d, c) {
+            // Out first, so that it is never merged into itself.
+            if d.parent(c) == Some(p) {
+                d.unlink(c);
+            }
             if plain_text(&d, p).is_some() {
                 let _ = d.add_content(p, &t);
                 d.remove(c);

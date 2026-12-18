@@ -447,6 +447,19 @@ impl<'g> Document<'g> {
         unsafe { self.inner.as_mut() }
     }
 
+    /// Frees the arena's text when no node is left to use it: text
+    /// otherwise lives as long as the document, and the C API's
+    /// nursery lives as long as its thread. A node moved to another
+    /// document took a copy of its text along.
+    #[cfg(any(feature = "capi", test))]
+    pub(crate) fn drop_unused_text(&mut self) {
+        let d = self.dm();
+        // Slot 0 is the document.
+        if d.free.len() + 1 == d.ptrs.len() {
+            d.arena.drop_text();
+        }
+    }
+
     fn doc_ptr(&self) -> *mut RawDoc {
         self.inner.as_ptr() as *mut RawDoc
     }

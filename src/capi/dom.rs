@@ -101,6 +101,17 @@ fn nursery() -> *mut RawDoc {
     NURSERY.with(|n| n.0)
 }
 
+/// The nursery, for a new node: its text goes first when no node is
+/// left in it, so nodes made and freed there do not grow it.
+fn nursery_for_new() -> *mut RawDoc {
+    let n = nursery();
+    // SAFETY: the nursery is live for the thread.
+    if let Some(mut d) = unsafe { doc(n) } {
+        d.drop_unused_text();
+    }
+    n
+}
+
 // ----- helpers -----
 
 /// The document behind a document pointer.
@@ -524,7 +535,7 @@ pub unsafe extern "C" fn exiNewNode(
     name: *const exiChar,
 ) -> exiNodePtr {
     // SAFETY: the caller's contract; the nursery is live.
-    unsafe { exiNewDocNode(nursery(), ns, name, ptr::null()) }
+    unsafe { exiNewDocNode(nursery_for_new(), ns, name, ptr::null()) }
 }
 
 /// `xmlNewChild` / `xmlNewTextChild`: a new last child of `parent`.
@@ -614,7 +625,7 @@ fn leaf(
     f: impl FnOnce(&mut Document<'_>) -> Option<NodeId>,
 ) -> exiNodePtr {
     guard(ptr::null_mut(), || {
-        let d = if d.is_null() { nursery() } else { d as *mut RawDoc };
+        let d = if d.is_null() { nursery_for_new() } else { d as *mut RawDoc };
         // SAFETY: a live document from the caller, or the nursery.
         let Some(mut d) = (unsafe { doc(d) }) else { return ptr::null_mut() };
         let n = f(&mut d);
@@ -1811,7 +1822,7 @@ fn set_prop(
         if n.is_null() {
             // A detached attribute, in the nursery.
             // SAFETY: the nursery is live.
-            let Some(mut d) = (unsafe { doc(nursery()) }) else {
+            let Some(mut d) = (unsafe { doc(nursery_for_new()) }) else {
                 return ptr::null_mut();
             };
             return match d.new_attribute(attr_name(ns, local), value) {

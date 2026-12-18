@@ -289,7 +289,7 @@ impl NodeArena {
     }
 
     /// Frees every text chunk.
-    fn drop_text(&mut self) {
+    pub(super) fn drop_text(&mut self) {
         for (base, cap) in self.text.drain(..) {
             // SAFETY: from `block_alloc(cap)` in `text_slow`.
             unsafe { block_free(base, cap) };
@@ -567,5 +567,26 @@ mod tests {
         let u = b.adopt(&mut a, u).unwrap();
         b.remove(u);
         assert!(b.dm().arena.foreign.is_empty(), "freed");
+    }
+
+    /// The C API's nursery, which holds nodes made with no document,
+    /// lives as long as its thread: once no node is left in it, its
+    /// text goes (found by fuzzing: text nodes made and freed there
+    /// grew it without end).
+    #[test]
+    fn text_goes_when_no_node_is_left() {
+        let strings = GlobalStrings::new(GlobalConfig::new()).unwrap();
+        let mut a = Document::new(&strings);
+        let mut b = Document::new(&strings);
+        let long = "x".repeat(100);
+        let t = a.new_text(&long);
+        let u = a.new_text(&long);
+        a.drop_unused_text();
+        assert_eq!(a.dm().arena.text.len(), 1, "in use");
+        a.remove(t);
+        let u = b.adopt(&mut a, u).unwrap();
+        a.drop_unused_text();
+        assert!(a.dm().arena.text.is_empty(), "removed or moved out");
+        assert_eq!(b.content(u), long, "u took its text along");
     }
 }

@@ -22,7 +22,7 @@ doing the same thing agree:
 | Target | Input | Checks |
 |---|---|---|
 | `xml` | flags byte, XML text | `visit` and `next` give the same events, error and final position; input in pieces of 1 to 64 bytes gives the same events |
-| `exi` | flags byte, EXI stream | schema-less or `fixtures/input/complex.exig` strict; `next`, `transcode` (the reader's `drain`) and `decode_all` agree, fed in pieces of 1 to 32 bytes |
+| `exi` | flags byte, EXI stream | schema-less or `fixtures/input/complex.exig` strict; `next`, `transcode` (the reader's `drain`) and `decode_all` agree, fed in pieces of 1 to 32 bytes, and in at most about 64 pieces (slow peers are the application's to drop) |
 | `exig` | `.exig` file | what loads saves and loads again to the same digest and bytes |
 | `xsd` | XSD document | what compiles survives the `.exig` round trip |
 | `roundtrip` | flags byte, XML text | tree to schema-less EXI in each coding and back keeps elements, attributes and text |

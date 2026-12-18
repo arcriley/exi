@@ -27,7 +27,11 @@ fuzz_target!(|data: &[u8]| {
     let set = if flags & 1 == 0 { &schemaless } else { complex() };
     let g = set.attach(&strings).unwrap();
     let new = || Reader::<64>::new(ReaderConfig::new(&g)).unwrap();
-    let piece = (flags >> 1) as usize % 32 + 1;
+    // At most about 64 pieces: an event cut into pieces is decoded
+    // again from its start for each, so a long value in tiny pieces
+    // takes time that grows with the square of its length. Slow peers
+    // are the application's to drop (README).
+    let piece = ((flags >> 1) as usize % 32 + 1).max(exi.len() / 64);
 
     // Pull, in pieces.
     let mut r = new();

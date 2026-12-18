@@ -154,6 +154,22 @@ unsafe fn cs<'a>(p: *const exiChar) -> Option<&'a str> {
     unsafe { core::ffi::CStr::from_ptr(p.cast()).to_str().ok() }
 }
 
+/// A string that may be NULL: `Some(None)` for NULL, and `None` when
+/// it is not UTF-8, for the caller to refuse rather than take as NULL.
+///
+/// # Safety
+///
+/// `p` is NULL or NUL-terminated.
+unsafe fn cs_opt<'a>(p: *const exiChar) -> Option<Option<&'a str>> {
+    if p.is_null() {
+        return Some(None);
+    }
+    // SAFETY: the caller's contract.
+    unsafe { cs(p) }.map(Some)
+}
+
+/// At most `len` bytes, ending at a NUL as C strings do.
+///
 /// # Safety
 ///
 /// `p` is NULL or valid for `len` bytes.
@@ -162,10 +178,9 @@ unsafe fn cs_len<'a>(p: *const exiChar, len: c_int) -> Option<&'a str> {
         return None;
     }
     // SAFETY: the caller's contract.
-    core::str::from_utf8(unsafe {
-        core::slice::from_raw_parts(p, len as usize)
-    })
-    .ok()
+    let b = unsafe { core::slice::from_raw_parts(p, len as usize) };
+    let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
+    core::str::from_utf8(&b[..end]).ok()
 }
 
 /// A malloc'd NUL-terminated copy, for the caller to `exiFree`.
@@ -471,11 +486,13 @@ pub unsafe extern "C" fn exiNewDocNode(
     guard(ptr::null_mut(), || {
         // SAFETY: the caller's contract.
         unsafe {
-            let (Some(mut d), Some(local)) = (doc(d), cs(name)) else {
+            let (Some(mut d), Some(local), Some(content)) =
+                (doc(d), cs(name), cs_opt(content))
+            else {
                 return ptr::null_mut();
             };
             let (uri, prefix) = ns_name(ns);
-            match element_in(&mut d, uri, prefix, local, cs(content)) {
+            match element_in(&mut d, uri, prefix, local, content) {
                 Ok(e) => d.raw(e) as exiNodePtr,
                 Err(_) => ptr::null_mut(),
             }
@@ -551,7 +568,10 @@ pub unsafe extern "C" fn exiNewChild(
                 ns
             };
             let (uri, prefix) = ns_name(ns);
-            let made = element_in(&mut d, uri, prefix, local, cs(content))
+            let Some(content) = cs_opt(content) else {
+                return ptr::null_mut();
+            };
+            let made = element_in(&mut d, uri, prefix, local, content)
                 .and_then(|e| d.append_child(p, e).map(|()| e));
             match made {
                 Ok(e) => d.raw(e) as exiNodePtr,
@@ -777,8 +797,8 @@ pub unsafe extern "C" fn exiNewDocPI(
     content: *const exiChar,
 ) -> exiNodePtr {
     // SAFETY: the caller's contract.
-    let (n, c) = unsafe { (cs(name), cs(content).unwrap_or("")) };
-    leaf(d, |d| n.map(|n| d.new_pi(n, c)))
+    let (n, c) = unsafe { (cs(name), cs_opt(content)) };
+    leaf(d, |d| Some(d.new_pi(n?, c?.unwrap_or(""))))
 }
 
 /// `xmlNewPI`.
@@ -1315,6 +1335,8 @@ pub unsafe extern "C" fn exiNodeGetContent(n: *const RawNode) -> *mut exiChar {
     })
 }
 
+/// `s` is the content, or `None` for none (NULL content clears it).
+/// Content that is not UTF-8 has to be refused by the caller.
 fn set_content(n: exiNodePtr, s: Option<&str>) -> c_int {
     guard(-1, || {
         // SAFETY: a live node from the caller.
@@ -1349,7 +1371,10 @@ pub unsafe extern "C" fn exiNodeSetContent(
     content: *const exiChar,
 ) -> c_int {
     // SAFETY: the caller's contract.
-    set_content(n, unsafe { cs(content) })
+    match unsafe { cs(content) } {
+        None if !content.is_null() => -1,
+        s => set_content(n, s),
+    }
 }
 
 /// `xmlNodeSetContentLen`.
@@ -1375,7 +1400,10 @@ pub unsafe extern "C" fn exiNodeSetContentLen(
     len: c_int,
 ) -> c_int {
     // SAFETY: the caller's contract.
-    set_content(n, unsafe { cs_len(content, len) })
+    match unsafe { cs_len(content, len) } {
+        None if !content.is_null() => -1,
+        s => set_content(n, s),
+    }
 }
 
 fn add_content(n: exiNodePtr, s: Option<&str>) -> c_int {
@@ -1776,7 +1804,10 @@ fn set_prop(
             return ptr::null_mut();
         };
         // SAFETY: as above.
-        let value = unsafe { cs(value) }.unwrap_or("");
+        let Some(value) = (unsafe { cs_opt(value) }) else {
+            return ptr::null_mut();
+        };
+        let value = value.unwrap_or("");
         if n.is_null() {
             // A detached attribute, in the nursery.
             // SAFETY: the nursery is live.
@@ -2251,8 +2282,10 @@ pub unsafe extern "C" fn exiNewNs(
             return ptr::null_mut();
         };
         // SAFETY: as above.
-        d.declare_ns_raw(el, unsafe { cs(prefix) }, uri)
-            .unwrap_or(ptr::null_mut())
+        let Some(prefix) = (unsafe { cs_opt(prefix) }) else {
+            return ptr::null_mut();
+        };
+        d.declare_ns_raw(el, prefix, uri).unwrap_or(ptr::null_mut())
     })
 }
 
@@ -2288,7 +2321,10 @@ pub unsafe extern "C" fn exiSearchNs(
             return ptr::null_mut();
         };
         // SAFETY: as above.
-        d.ns_raw(id, unsafe { cs(prefix) })
+        let Some(prefix) = (unsafe { cs_opt(prefix) }) else {
+            return ptr::null_mut();
+        };
+        d.ns_raw(id, prefix)
     })
 }
 

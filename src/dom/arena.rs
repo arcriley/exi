@@ -215,8 +215,10 @@ unsafe fn chunk_contains(hdr: *mut ChunkHeader, p: *const RawCommon) -> bool {
 pub(crate) struct NodeArena {
     /// Chunks allocated by this document; the last is the active bump chunk.
     chunks: Vec<*mut ChunkHeader>,
-    /// Chunks allocated by other documents holding nodes adopted into this one.
-    foreign: Vec<*mut ChunkHeader>,
+    /// Chunks allocated by other documents holding nodes adopted into
+    /// this one, with how many: a chunk is listed only while this
+    /// document has nodes in it, which keep it from being freed.
+    foreign: Vec<(*mut ChunkHeader, u32)>,
     /// True once any node from `chunks` has been adopted into another document.
     adopted_out: bool,
     free_elem: Vec<(*mut ElemBox, *mut ChunkHeader)>,
@@ -413,7 +415,7 @@ impl NodeArena {
                 return Some((hdr, true));
             }
         }
-        for &hdr in self.foreign.iter().rev() {
+        for &(hdr, _) in self.foreign.iter().rev() {
             // SAFETY: every chunk in `foreign` is live while referenced.
             if unsafe { chunk_contains(hdr, p) } {
                 return Some((hdr, false));
@@ -450,9 +452,11 @@ impl NodeArena {
                         self.free_node.push((p as *mut NodeBox, hdr));
                     }
                 }
-            } else if (*hdr).live == 0 && !(*hdr).has_owner {
-                self.foreign.retain(|&h| h != hdr);
-                free_chunk(hdr);
+            } else {
+                self.leave_foreign(hdr);
+                if (*hdr).live == 0 && !(*hdr).has_owner {
+                    free_chunk(hdr);
+                }
             }
         }
     }
@@ -472,9 +476,25 @@ impl NodeArena {
         };
         if owned {
             from.adopted_out = true;
+        } else {
+            from.leave_foreign(hdr);
         }
-        if !to.chunks.contains(&hdr) && !to.foreign.contains(&hdr) {
-            to.foreign.push(hdr);
+        if to.chunks.contains(&hdr) {
+            return;
+        }
+        match to.foreign.iter_mut().find(|(h, _)| *h == hdr) {
+            Some((_, n)) => *n += 1,
+            None => to.foreign.push((hdr, 1)),
+        }
+    }
+
+    /// One node of this document in the foreign chunk `hdr` is gone.
+    fn leave_foreign(&mut self, hdr: *mut ChunkHeader) {
+        if let Some(i) = self.foreign.iter().position(|(h, _)| *h == hdr) {
+            self.foreign[i].1 -= 1;
+            if self.foreign[i].1 == 0 {
+                self.foreign.swap_remove(i);
+            }
         }
     }
 
@@ -511,11 +531,41 @@ impl NodeArena {
                     free_chunk(hdr);
                 }
             }
-            for hdr in self.foreign.drain(..) {
+            for (hdr, _) in self.foreign.drain(..) {
                 if (*hdr).live == 0 && !(*hdr).has_owner {
                     free_chunk(hdr);
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::dom::Document;
+    use crate::strings::{GlobalConfig, GlobalStrings};
+
+    /// A document lists another's chunk only while it holds a node in
+    /// it: the chunk's own document may free it once that node is gone
+    /// (found by fuzzing: a node moved out and back left the chunk
+    /// listed, and freeing the second document read it after the first
+    /// had freed it).
+    #[test]
+    fn foreign_chunks_are_listed_while_used() {
+        let strings = GlobalStrings::new(GlobalConfig::new()).unwrap();
+        let mut a = Document::new(&strings);
+        let mut b = Document::new(&strings);
+        let t = a.new_text("t");
+        let u = a.new_text("u");
+        let t = b.adopt(&mut a, t).unwrap();
+        let u = b.adopt(&mut a, u).unwrap();
+        assert_eq!(b.dm().arena.foreign.len(), 1);
+        a.adopt(&mut b, t).unwrap();
+        assert_eq!(b.dm().arena.foreign.len(), 1, "u is still there");
+        let u = a.adopt(&mut b, u).unwrap();
+        assert!(b.dm().arena.foreign.is_empty(), "moved back");
+        let u = b.adopt(&mut a, u).unwrap();
+        b.remove(u);
+        assert!(b.dm().arena.foreign.is_empty(), "freed");
     }
 }

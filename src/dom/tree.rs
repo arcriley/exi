@@ -571,7 +571,7 @@ impl<'g> Document<'g> {
     /// ```
     pub fn is_blank(&self, n: NodeId) -> bool {
         self.kind(n) == NodeKind::Text
-            && matches!(self.value(n), Some(Value::Str(s)) if s.bytes().all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r')))
+            && matches!(self.value(n), Some(Value::Str(s)) if is_space(s))
     }
 
     /// A path to `n` (`xmlGetNodePath`): `/feed/entry[2]/title`,
@@ -770,22 +770,7 @@ impl<'g> Document<'g> {
         sibling: NodeId,
         new: NodeId,
     ) -> Result<()> {
-        let (sp, np) = (self.p(sibling), self.p(new));
-        if sp == np {
-            return Ok(());
-        }
-        // SAFETY: as `append_child`.
-        let parent = unsafe { (*sp).parent as *mut RawCommon };
-        if parent.is_null() {
-            return Err(arg("the sibling is not in the tree"));
-        }
-        self.check_place(parent, np)?;
-        // SAFETY: as `append_child`.
-        unsafe {
-            unlink_raw(np);
-            insert_before_raw(sp, np);
-        }
-        self.placed(np)
+        self.insert_beside(sibling, new, insert_before_raw)
     }
 
     /// Inserts `new` after `sibling` (`xmlAddNextSibling`).
@@ -810,6 +795,16 @@ impl<'g> Document<'g> {
         sibling: NodeId,
         new: NodeId,
     ) -> Result<()> {
+        self.insert_beside(sibling, new, insert_after_raw)
+    }
+
+    /// Moves `new` beside `sibling`, linked there by `link`.
+    fn insert_beside(
+        &mut self,
+        sibling: NodeId,
+        new: NodeId,
+        link: unsafe fn(*mut RawCommon, *mut RawCommon),
+    ) -> Result<()> {
         let (sp, np) = (self.p(sibling), self.p(new));
         if sp == np {
             return Ok(());
@@ -823,7 +818,7 @@ impl<'g> Document<'g> {
         // SAFETY: as `append_child`.
         unsafe {
             unlink_raw(np);
-            insert_after_raw(sp, np);
+            link(sp, np);
         }
         self.placed(np)
     }
@@ -877,57 +872,45 @@ impl<'g> Document<'g> {
     pub(super) fn detach_ns(&mut self, p: *mut RawCommon) {
         // SAFETY: walking a live, unlinked subtree.
         unsafe {
-            if (*p).r#type == EXI_ATTRIBUTE_NODE {
-                let a = p as *mut RawAttr;
-                let ns = (*a).ns;
-                if !ns.is_null() && ns != (*self.doc_ptr()).oldNs {
-                    let pre = (*(ns as *const NsBox<'g>))
-                        .prefix
-                        .as_ref()
-                        .map(|h| h.id());
-                    self.want_prefix_id_retain(p, pre);
-                    (*a).ns = ptr::null_mut();
+            match (*p).r#type {
+                EXI_ATTRIBUTE_NODE => self.leave_ns(p, &[]),
+                EXI_ELEMENT_NODE => {
+                    let root = p as *mut RawNode;
+                    let mut inside: Vec<*mut RawNs> = Vec::new();
+                    collect_ns(root, &mut inside);
+                    for e in subtree_elements(root) {
+                        self.leave_ns(e as *mut RawCommon, &inside);
+                        for a in list((*e).properties) {
+                            self.leave_ns(a as *mut RawCommon, &inside);
+                        }
+                    }
                 }
+                _ => {}
+            }
+        }
+    }
+
+    /// Drops the namespace pointer of an element or attribute, and
+    /// remembers the prefix, unless the declaration is one of `inside`
+    /// or the document's own for `xml`.
+    ///
+    /// # Safety
+    ///
+    /// `p` is a live element or attribute, its declaration live.
+    unsafe fn leave_ns(&mut self, p: *mut RawCommon, inside: &[*mut RawNs]) {
+        // SAFETY: the caller's contract.
+        unsafe {
+            let field = ns_field(p);
+            let ns = *field;
+            if ns.is_null()
+                || ns == (*self.doc_ptr()).oldNs
+                || inside.contains(&ns)
+            {
                 return;
             }
-            if (*p).r#type != EXI_ELEMENT_NODE {
-                return;
-            }
-            let mut inside: Vec<*mut RawNs> = Vec::new();
-            collect_ns(p as *mut RawNode, &mut inside);
-            let xml = (*self.doc_ptr()).oldNs;
-            let mut todo = alloc::vec![p as *mut RawNode];
-            while let Some(e) = todo.pop() {
-                let ns = (*e).ns;
-                if !ns.is_null() && ns != xml && !inside.contains(&ns) {
-                    let pre = (*(ns as *const NsBox<'g>))
-                        .prefix
-                        .as_ref()
-                        .map(|h| h.id());
-                    self.want_prefix_id_retain(e as *mut RawCommon, pre);
-                    (*e).ns = ptr::null_mut();
-                }
-                let mut a = (*e).properties;
-                while !a.is_null() {
-                    let ns = (*a).ns;
-                    if !ns.is_null() && ns != xml && !inside.contains(&ns) {
-                        let pre = (*(ns as *const NsBox<'g>))
-                            .prefix
-                            .as_ref()
-                            .map(|h| h.id());
-                        self.want_prefix_id_retain(a as *mut RawCommon, pre);
-                        (*a).ns = ptr::null_mut();
-                    }
-                    a = (*a).next;
-                }
-                let mut c = (*e).children;
-                while !c.is_null() {
-                    if (*c).r#type == EXI_ELEMENT_NODE {
-                        todo.push(c);
-                    }
-                    c = (*c).next;
-                }
-            }
+            let prefix = (*(ns as *const NsBox<'g>)).prefix.as_ref();
+            self.want_prefix_id(p, prefix.map(|h| h.id()));
+            *field = ptr::null_mut();
         }
     }
 
@@ -981,33 +964,19 @@ impl<'g> Document<'g> {
         unsafe {
             while let Some(node) = todo.pop() {
                 let kind = (*node).r#type;
-                let ns_field = match kind {
-                    EXI_ELEMENT_NODE => {
-                        ptr::addr_of_mut!((*node.cast::<RawNode>()).ns)
-                    }
-                    EXI_ATTRIBUTE_NODE => {
-                        ptr::addr_of_mut!((*node.cast::<RawAttr>()).ns)
-                    }
-                    _ => ptr::null_mut(),
-                };
+                let ns_field = ns_field(node);
                 let implicit_xml = !ns_field.is_null()
                     && !(*ns_field).is_null()
                     && *ns_field == (*from_doc).oldNs;
                 uses_xml |= implicit_xml;
                 let name = if !same && !ns_field.is_null() {
                     let (u, l) = raw_ids(node);
-                    let u_str = if u == NO_ID {
-                        ""
-                    } else {
-                        from_strings.uris().resolve(StrId::from_raw(u))
-                    };
-                    let l_str = if l == NO_ID {
-                        ""
-                    } else {
-                        from_strings.locals().resolve(StrId::from_raw(l))
-                    };
-                    let uri = strings.uris().intern(u_str)?;
-                    let local = strings.locals().intern(l_str)?;
+                    let uri = strings
+                        .uris()
+                        .intern(name_str::<Uri>(from_strings, u))?;
+                    let local = strings
+                        .locals()
+                        .intern(name_str::<Local>(from_strings, l))?;
                     let w = want_prefix_id(node);
                     let want = if w != NO_ID {
                         let pre =
@@ -1021,20 +990,11 @@ impl<'g> Document<'g> {
                     None
                 };
                 nodes.push((node, name, implicit_xml.then_some(ns_field)));
-                let mut child = (*node).children;
-                while !child.is_null() {
-                    todo.push(child.cast());
-                    child = (*child).next;
-                }
+                todo.extend(list((*node).children).map(|c| c.cast()));
                 if kind == EXI_ELEMENT_NODE {
                     let el = node.cast::<RawNode>();
-                    let mut attr = (*el).properties;
-                    while !attr.is_null() {
-                        todo.push(attr.cast());
-                        attr = (*attr).next;
-                    }
-                    let mut ns = (*el).nsDef;
-                    while !ns.is_null() {
+                    todo.extend(list((*el).properties).map(|a| a.cast()));
+                    for ns in list((*el).nsDef) {
                         if (*ns).prefix.is_null()
                             && !str_at((*ns).href).is_empty()
                         {
@@ -1053,7 +1013,6 @@ impl<'g> Document<'g> {
                             Some((uri, prefix))
                         };
                         namespaces.push((ns, names));
-                        ns = (*ns).next;
                     }
                 }
             }
@@ -1068,11 +1027,7 @@ impl<'g> Document<'g> {
             }
             for (node, name, xml_field) in nodes {
                 let kind = (*node).r#type;
-                let slot = node_slot(node) as usize;
-                let source = from.dm();
-                source.ptrs[slot] = ptr::null_mut();
-                source.gens[slot] = source.gens[slot].wrapping_add(1);
-                source.free.push(slot as u32);
+                from.dm().release_slot(node_slot(node));
                 let mine = self.reserve_slot();
                 if kind != EXI_DTD_NODE {
                     NodeArena::transfer_node(
@@ -1110,39 +1065,24 @@ impl<'g> Document<'g> {
                     self.dm().heap_nodes.push(mine);
                 }
                 if let Some((uri, local, want)) = name {
-                    let (uid, lid) = (uri.id(), local.id());
-                    if self.dm().held_uris.insert(uid.index()) {
-                        core::mem::forget(uri);
-                    }
-                    if self.dm().held_locals.insert(lid.index()) {
-                        core::mem::forget(local);
-                    }
+                    let (uid, lid) = (self.keep(uri), self.keep(local));
                     Self::install_name_ids(node, strings, uid, lid);
-                    let new_w = match want {
-                        Some(h) => {
-                            let id = h.id().index();
-                            if self.dm().held_prefixes.insert(id) {
-                                core::mem::forget(h);
-                            }
-                            id
-                        }
-                        None => NO_ID,
-                    };
-                    swap_want_prefix_id(node, new_w);
+                    let want = want.map(|h| self.keep(h).index());
+                    set_want_prefix_id(node, want.unwrap_or(NO_ID));
                 } else if matches!(
                     kind,
                     EXI_ELEMENT_NODE | EXI_ATTRIBUTE_NODE
                 ) {
                     let (u, l) = raw_ids(node);
                     if u != NO_ID {
-                        self.hold_uri(StrId::from_raw(u));
+                        self.hold::<Uri>(StrId::from_raw(u));
                     }
                     if l != NO_ID {
-                        self.hold_local(StrId::from_raw(l));
+                        self.hold::<Local>(StrId::from_raw(l));
                     }
                     let w = want_prefix_id(node);
                     if w != NO_ID {
-                        self.hold_prefix(StrId::from_raw(w));
+                        self.hold::<Prefix>(StrId::from_raw(w));
                     }
                 }
                 if let Some(field) = xml_field {
@@ -1238,11 +1178,8 @@ impl<'g> Document<'g> {
                 if !done {
                     unlink_raw(node);
                 }
-                let slot = node_slot(node) as usize;
                 let d = self.dm();
-                d.ptrs[slot] = ptr::null_mut();
-                d.gens[slot] = d.gens[slot].wrapping_add(1);
-                d.free.push(slot as u32);
+                d.release_slot(node_slot(node));
                 drop_node_payload(node);
                 if kind != EXI_DTD_NODE {
                     d.arena.free_slot(node);
@@ -1437,94 +1374,37 @@ impl<'g> Document<'g> {
         // SAFETY: reads of the live source; the new nodes are ours.
         unsafe {
             let t = (*src).r#type;
-            let same = ptr::eq(src_strings, self.d().strings);
             let new = match t {
                 EXI_ELEMENT_NODE => {
                     let s = src as *mut RawNode;
                     let e = self.alloc_node(EXI_ELEMENT_NODE);
                     *made = e;
-                    let (u, l) = ((*s).uriId, (*s).localId);
-                    if same && u != NO_ID && l != NO_ID {
-                        let (uid, lid) =
-                            (StrId::from_raw(u), StrId::from_raw(l));
-                        self.hold_uri(uid);
-                        self.hold_local(lid);
-                        Self::install_name_ids(e, self.d().strings, uid, lid);
-                    } else {
-                        let uri = if u == NO_ID {
-                            ""
-                        } else {
-                            src_strings.uris().resolve(StrId::from_raw(u))
-                        };
-                        let local = if l == NO_ID {
-                            ""
-                        } else {
-                            src_strings.locals().resolve(StrId::from_raw(l))
-                        };
-                        self.set_name(e, Name::new(uri, local))?;
-                    }
-                    let mut ns = (*s).nsDef;
-                    while !ns.is_null() {
-                        let pre = (!(*ns).prefix.is_null())
-                            .then(|| str_at((*ns).prefix));
+                    self.copy_name(src_strings, src, e)?;
+                    let el = e as *mut RawNode;
+                    for ns in list((*s).nsDef) {
                         self.declare_raw(
-                            e as *mut RawNode,
-                            pre,
+                            el,
+                            ns_prefix(ns),
                             str_at((*ns).href),
                         )?;
-                        ns = (*ns).next;
                     }
-                    if !(*s).ns.is_null() && !(*(*s).ns).prefix.is_null() {
-                        self.want_prefix(e, Some(str_at((*(*s).ns).prefix)))?;
-                    }
-                    let mut a = (*s).properties;
-                    while !a.is_null() {
-                        let ac = self.copy_node(
-                            src_strings,
-                            a as *mut RawCommon,
-                            true,
-                        )?;
-                        (*ac).parent = e as *mut RawNode;
-                        append_attr_raw(e as *mut RawNode, ac as *mut RawAttr);
-                        a = (*a).next;
+                    for a in list((*s).properties) {
+                        let ac =
+                            self.copy_node(src_strings, a.cast(), true)?;
+                        append_attr_raw(el, ac as *mut RawAttr);
                     }
                     e
                 }
                 EXI_ATTRIBUTE_NODE => {
-                    let sa = src as *mut RawAttr;
                     let a = self.alloc_attr();
                     *made = a;
-                    let (u, l) = ((*sa).uriId, (*sa).localId);
-                    if same && u != NO_ID && l != NO_ID {
-                        let (uid, lid) =
-                            (StrId::from_raw(u), StrId::from_raw(l));
-                        self.hold_uri(uid);
-                        self.hold_local(lid);
-                        Self::install_name_ids(a, self.d().strings, uid, lid);
-                    } else {
-                        let uri = if u == NO_ID {
-                            ""
-                        } else {
-                            src_strings.uris().resolve(StrId::from_raw(u))
-                        };
-                        let local = if l == NO_ID {
-                            ""
-                        } else {
-                            src_strings.locals().resolve(StrId::from_raw(l))
-                        };
-                        self.set_name(a, Name::new(uri, local))?;
-                    }
-                    if !(*sa).ns.is_null() && !(*(*sa).ns).prefix.is_null() {
-                        self.want_prefix(a, Some(str_at((*(*sa).ns).prefix)))?;
-                    }
+                    self.copy_name(src_strings, src, a)?;
                     a
                 }
                 EXI_TEXT_NODE | EXI_CDATA_SECTION_NODE => {
-                    let n = self.alloc_node(EXI_TEXT_NODE);
-                    (*n).name = TEXT_NAME.as_ptr();
-                    let val = extra(src).as_value();
-                    self.set_value(n, &val);
-                    return Ok(n);
+                    return Ok(
+                        self.alloc_value_ref_raw(&extra(src).as_value())
+                    );
                 }
                 EXI_COMMENT_NODE => {
                     let s = extra(src).text();
@@ -1543,16 +1423,48 @@ impl<'g> Document<'g> {
                 _ => return Err(arg("this kind of node is not copied")),
             };
             if deep || t == EXI_ATTRIBUTE_NODE {
-                let mut c = (*src).children;
-                while !c.is_null() {
-                    let cc =
-                        self.copy_node(src_strings, c as *mut RawCommon, true)?;
+                for c in list((*src).children) {
+                    let cc = self.copy_node(src_strings, c.cast(), true)?;
                     append_raw(new, cc);
-                    c = (*c).next;
                 }
             }
             Ok(new)
         }
+    }
+
+    /// Gives `to` the name of `src`, and the prefix it has there as the
+    /// wanted one.
+    ///
+    /// # Safety
+    ///
+    /// `src` is a live element or attribute using `src_strings`, `to` a
+    /// new one of this document.
+    unsafe fn copy_name(
+        &mut self,
+        src_strings: &GlobalStrings,
+        src: *mut RawCommon,
+        to: *mut RawCommon,
+    ) -> Result<()> {
+        // SAFETY: the caller's contract.
+        unsafe {
+            let strings = self.d().strings;
+            let (u, l) = raw_ids(src);
+            if ptr::eq(src_strings, strings) && u != NO_ID && l != NO_ID {
+                let (uid, lid) = (StrId::from_raw(u), StrId::from_raw(l));
+                self.hold(uid);
+                self.hold(lid);
+                Self::install_name_ids(to, strings, uid, lid);
+            } else {
+                let uri = name_str::<Uri>(src_strings, u);
+                let local = name_str::<Local>(src_strings, l);
+                self.set_name(to, Name::new(uri, local))?;
+            }
+            let ns = *ns_field(src);
+            if !ns.is_null() {
+                self.want_prefix(to, ns_prefix(ns))?;
+            }
+        }
+        Ok(())
     }
 
     /// Replaces the content (`xmlNodeSetContent`): an element's or

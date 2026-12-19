@@ -233,8 +233,7 @@ pub(crate) fn read_int_or_big<D: Decoder>(
         Ok(m) => Ok(Ok(if negative { !m } else { m })),
         Err(mut digits) => {
             if negative {
-                decimal_add_one(&mut digits);
-                digits.insert(0, '-');
+                negate(&mut digits);
             }
             Ok(Err(digits))
         }
@@ -333,13 +332,9 @@ pub(crate) fn write_integer_digits<E: Encoder>(
 /// assert_eq!(enc(i64::MIN), [0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F]);
 /// ```
 pub fn write_int<E: Encoder>(e: &mut E, ch: Channel, v: i64) -> Result<()> {
-    if v < 0 {
-        write_bool(e, ch, true)?;
-        write_uint(e, ch, !v as u64)
-    } else {
-        write_bool(e, ch, false)?;
-        write_uint(e, ch, v as u64)
-    }
+    write_bool(e, ch, v < 0)?;
+    // `!v` is `−v − 1`, the magnitude of a negative.
+    write_uint(e, ch, if v < 0 { !v } else { v } as u64)
 }
 
 /// # Errors
@@ -393,8 +388,7 @@ pub fn read_int_big<D: Decoder>(
     let mut digits = String::new();
     read_uint_big(d, ch, max_octets, &mut digits)?;
     if negative {
-        decimal_add_one(&mut digits);
-        out.push('-');
+        negate(&mut digits);
     }
     out.push_str(&digits);
     Ok(())
@@ -721,6 +715,22 @@ pub fn read_binary_len<D: Decoder>(
     Ok(n)
 }
 
+/// Which fields a kind has: year, month, day, time (the components
+/// table in the module documentation).
+fn fields(kind: DateTimeKind) -> (bool, bool, bool, bool) {
+    use DateTimeKind::*;
+    match kind {
+        GYear => (true, false, false, false),
+        GYearMonth => (true, true, false, false),
+        Date => (true, true, true, false),
+        DateTime => (true, true, true, true),
+        GMonth => (false, true, false, false),
+        GMonthDay => (false, true, true, false),
+        GDay => (false, false, true, false),
+        Time => (false, false, false, true),
+    }
+}
+
 /// # Errors
 ///
 /// `ErrorKind::Value` when a field is out of the range [`DateTime`]
@@ -752,16 +762,7 @@ pub fn write_datetime<E: Encoder>(
 ) -> Result<()> {
     use DateTimeKind::*;
     let bad = || err(ErrorKind::Value, "date-time field out of range");
-    let (has_year, has_month, has_day, has_time) = match d.kind {
-        GYear => (true, false, false, false),
-        GYearMonth => (true, true, false, false),
-        Date => (true, true, true, false),
-        DateTime => (true, true, true, true),
-        GMonth => (false, true, false, false),
-        GMonthDay => (false, true, true, false),
-        GDay => (false, false, true, false),
-        Time => (false, false, false, true),
-    };
+    let (has_year, has_month, has_day, has_time) = fields(d.kind);
     if (has_month && !(1..=12).contains(&d.month))
         || (has_day && !(1..=31).contains(&d.day))
     {
@@ -865,14 +866,9 @@ pub fn read_datetime<D: Decoder>(
     kind: DateTimeKind,
     max_octets: u32,
 ) -> Result<DateTime> {
-    use DateTimeKind::*;
     let bad = || err(ErrorKind::Value, "date-time component out of range");
-    let (has_year, has_monthday, has_time) = match kind {
-        GYear => (true, false, false),
-        GYearMonth | Date | DateTime => (true, true, kind == DateTime),
-        GMonth | GMonthDay | GDay => (false, true, false),
-        Time => (false, false, true),
-    };
+    let (has_year, has_month, has_day, has_time) = fields(kind);
+    let has_monthday = has_month || has_day;
     let mut out = crate::value::DateTime {
         kind,
         year: 0,
@@ -1018,21 +1014,19 @@ pub fn read_chars<D: Decoder>(
         if left == 0 {
             break;
         }
-        // A code point needs at most 3 octets; 4 allows a redundant
-        // one.
-        let cp = read_uint(d, ch, 4)?;
-        let c = u32::try_from(cp).ok().and_then(char::from_u32).ok_or_else(
-            || {
-                err(
-                    ErrorKind::Value,
-                    "code point is not a Unicode scalar value",
-                )
-            },
-        )?;
-        out.push(c);
+        out.push(read_code_point(d, ch)?);
         left -= 1;
     }
     Ok(())
+}
+
+/// One character as an Unsigned Integer code point.
+fn read_code_point<D: Decoder>(d: &mut D, ch: Channel) -> Result<char> {
+    // A code point needs at most 3 octets; 4 allows a redundant one.
+    let cp = read_uint(d, ch, 4)?;
+    u32::try_from(cp).ok().and_then(char::from_u32).ok_or_else(|| {
+        err(ErrorKind::Value, "code point is not a Unicode scalar value")
+    })
 }
 
 /// Writes the characters of `s` with a restricted character set (module
@@ -1106,17 +1100,7 @@ pub fn read_restricted_chars<D: Decoder>(
         if x < size {
             out.push(set[x as usize]);
         } else if x == size {
-            let cp = read_uint(d, ch, 4)?;
-            let c = u32::try_from(cp)
-                .ok()
-                .and_then(char::from_u32)
-                .ok_or_else(|| {
-                    err(
-                        ErrorKind::Value,
-                        "code point is not a Unicode scalar value",
-                    )
-                })?;
-            out.push(c);
+            out.push(read_code_point(d, ch)?);
         } else {
             return Err(err(
                 ErrorKind::Grammar,
@@ -1272,25 +1256,19 @@ fn groups_to_decimal(groups: &[u8], out: &mut String) {
     }
 }
 
-/// Adds one to a string of decimal digits.
-fn decimal_add_one(digits: &mut String) {
-    let mut bytes: Vec<u8> = digits.bytes().collect();
-    let mut i = bytes.len();
-    loop {
-        if i == 0 {
-            bytes.insert(0, b'1');
-            break;
-        }
-        i -= 1;
-        if bytes[i] == b'9' {
-            bytes[i] = b'0';
-        } else {
-            bytes[i] += 1;
-            break;
-        }
-    }
-    digits.clear();
-    digits.push_str(core::str::from_utf8(&bytes).expect("digits"));
+/// The value `−m − 1` of a negative Integer whose magnitude is the
+/// decimal digits `m`: one is added and a `-` put before.
+fn negate(digits: &mut String) {
+    // Trailing nines become zeros, and the digit before them goes up.
+    let nines = digits.len() - digits.trim_end_matches('9').len();
+    digits.truncate(digits.len() - nines);
+    let up = match digits.pop() {
+        Some(d) => (d as u8 + 1) as char,
+        None => '1',
+    };
+    digits.push(up);
+    digits.extend(core::iter::repeat_n('0', nines));
+    digits.insert(0, '-');
 }
 
 /// True when `v` has at most `digits` digits and `digits ≤ 19`.
@@ -1347,5 +1325,21 @@ fn read_uint_groups<D: Decoder>(
         if b & 0x80 == 0 {
             return Ok(());
         }
+    }
+}
+
+#[test]
+fn negate_carries_through_nines() {
+    for (m, v) in [
+        ("0", "-1"),
+        ("8", "-9"),
+        ("9", "-10"),
+        ("199", "-200"),
+        ("999", "-1000"),
+        ("27670116110564327423", "-27670116110564327424"),
+    ] {
+        let mut digits = String::from(m);
+        negate(&mut digits);
+        assert_eq!(digits, v, "{m}");
     }
 }

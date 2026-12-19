@@ -68,6 +68,18 @@ fn grammar(detail: &'static str) -> Error {
     Error::new(ErrorKind::Grammar, detail)
 }
 
+/// `ErrorKind::Limit` for a literal longer than `max_value_chars`,
+/// checked before any memory is reserved.
+fn check_literal(len: u64, limits: &Limits) -> Result<()> {
+    if len > limits.get_max_value_chars() {
+        return Err(Error::new(
+            ErrorKind::Limit,
+            "literal longer than max_value_chars",
+        ));
+    }
+    Ok(())
+}
+
 /// Reads a literal of `len` characters into a new string, within
 /// `max_value_chars`.
 fn read_literal<D: Decoder>(
@@ -76,15 +88,57 @@ fn read_literal<D: Decoder>(
     len: u64,
     limits: &Limits,
 ) -> Result<String> {
-    if len > limits.get_max_value_chars() {
-        return Err(Error::new(
-            ErrorKind::Limit,
-            "literal longer than max_value_chars",
-        ));
-    }
+    check_literal(len, limits)?;
     let mut s = String::new();
     read_chars(d, ch, len, &mut s)?;
     Ok(s)
+}
+
+/// A URI or an NS event's prefix, among `m` entries: n-bit `number +
+/// 1` for `hit`, else n-bit 0 and the String literal `s`, added first
+/// with `add`. Returns the number.
+fn write_entry<E: Encoder>(
+    e: &mut E,
+    m: u32,
+    hit: Option<u32>,
+    s: &str,
+    add: impl FnOnce() -> Result<u32>,
+) -> Result<u32> {
+    let w = width(m + 1);
+    match hit {
+        Some(n) => {
+            e.nbit(S, n + 1, w)?;
+            Ok(n)
+        }
+        None => {
+            let n = add()?;
+            e.nbit(S, 0, w)?;
+            write_string(e, S, s)?;
+            Ok(n)
+        }
+    }
+}
+
+/// Reads what [`write_entry`] writes; a literal is added with `add`.
+/// `beyond` is the error for a number the `m` entries do not have.
+fn read_entry<D: Decoder, T: ?Sized>(
+    d: &mut D,
+    t: &mut T,
+    m: u32,
+    limits: &Limits,
+    add: impl FnOnce(&mut T, &str) -> Result<u32>,
+    beyond: &'static str,
+) -> Result<u32> {
+    let v = d.nbit(S, width(m + 1))?;
+    if v == 0 {
+        let len = read_uint(d, S, limits.get_max_integer_octets())?;
+        let s = read_literal(d, S, len, limits)?;
+        add(t, &s)
+    } else if v - 1 < m {
+        Ok(v - 1)
+    } else {
+        Err(grammar(beyond))
+    }
 }
 
 /// Writes a URI and returns its number, adding it on a miss.
@@ -93,19 +147,8 @@ pub fn write_uri<E: Encoder>(
     t: &mut SessionTables<'_>,
     uri: &str,
 ) -> Result<u32> {
-    let w = width(t.uri_count() + 1);
-    match t.find_uri_str(uri) {
-        Some(n) => {
-            e.nbit(S, n + 1, w)?;
-            Ok(n)
-        }
-        None => {
-            let n = t.add_uri(uri)?;
-            e.nbit(S, 0, w)?;
-            write_string(e, S, uri)?;
-            Ok(n)
-        }
-    }
+    let hit = t.find_uri_str(uri);
+    write_entry(e, t.uri_count(), hit, uri, || t.add_uri(uri))
 }
 
 /// # Errors
@@ -119,16 +162,7 @@ pub fn read_uri<D: Decoder, T: ReadTables + ?Sized>(
     limits: &Limits,
 ) -> Result<u32> {
     let m = t.uri_count();
-    let v = d.nbit(S, width(m + 1))?;
-    if v == 0 {
-        let len = read_uint(d, S, limits.get_max_integer_octets())?;
-        let s = read_literal(d, S, len, limits)?;
-        t.add_uri(&s)
-    } else if v - 1 < m {
-        Ok(v - 1)
-    } else {
-        Err(grammar("URI number beyond the partition"))
-    }
+    read_entry(d, t, m, limits, T::add_uri, "URI number beyond the partition")
 }
 
 /// Writes a local name in the partition of URI number `uri` and returns
@@ -255,18 +289,11 @@ pub fn write_ns<E: Encoder>(
     ns: NsDecl<'_>,
 ) -> Result<()> {
     let uri = write_uri(e, t, ns.uri)?;
-    let w = width(t.prefix_count(uri) + 1);
-    match t
+    let hit = t
         .global_strings_prefix(ns.prefix)
-        .and_then(|id| t.find_prefix(uri, id))
-    {
-        Some(n) => e.nbit(S, n + 1, w)?,
-        None => {
-            t.add_prefix(uri, ns.prefix)?;
-            e.nbit(S, 0, w)?;
-            write_string(e, S, ns.prefix)?;
-        }
-    }
+        .and_then(|id| t.find_prefix(uri, id));
+    let m = t.prefix_count(uri);
+    write_entry(e, m, hit, ns.prefix, || t.add_prefix(uri, ns.prefix))?;
     write_bool(e, S, ns.local_element_ns)
 }
 
@@ -279,16 +306,14 @@ pub fn read_ns<D: Decoder, T: ReadTables + ?Sized>(
 ) -> Result<(u32, u32, bool)> {
     let uri = read_uri(d, t, limits)?;
     let m = t.prefix_count(uri);
-    let v = d.nbit(S, width(m + 1))?;
-    let prefix = if v == 0 {
-        let len = read_uint(d, S, limits.get_max_integer_octets())?;
-        let s = read_literal(d, S, len, limits)?;
-        t.add_prefix(uri, &s)?
-    } else if v - 1 < m {
-        v - 1
-    } else {
-        return Err(grammar("prefix number beyond the partition"));
-    };
+    let prefix = read_entry(
+        d,
+        t,
+        m,
+        limits,
+        |t, s| t.add_prefix(uri, s),
+        "prefix number beyond the partition",
+    )?;
     Ok((uri, prefix, read_bool(d, S)?))
 }
 
@@ -349,12 +374,7 @@ pub fn read_value<D: Decoder, T: ReadTables + ?Sized>(
         0 | 1 => read_hit(d, t, name, v),
         _ => {
             let len = v - 2;
-            if len > limits.get_max_value_chars() {
-                return Err(Error::new(
-                    ErrorKind::Limit,
-                    "literal longer than max_value_chars",
-                ));
-            }
+            check_literal(len, limits)?;
             let start = out.len();
             read_chars(d, ch, len, out)?;
             let kept = t.add_value(name, &out[start..])?;

@@ -327,12 +327,7 @@ impl Values {
         // Test only the types no earlier value ruled out.
         let open = self.fits;
         let mut fits = 0;
-        if open & BOOL != 0
-            && matches!(
-                v.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\r')),
-                "true" | "false"
-            )
-        {
+        if open & BOOL != 0 && matches!(trim(v), "true" | "false") {
             fits |= BOOL;
         }
         let int = if open & INT != 0 { lexical::parse_int(v) } else { None };
@@ -351,8 +346,7 @@ impl Values {
                 fits |= INT;
                 self.negative |= neg;
                 self.range = None;
-                self.many = true;
-                self.distinct.clear();
+                self.not_enum();
             }
             None => {}
         }
@@ -376,22 +370,29 @@ impl Values {
             self.range = None;
         }
         if !self.many {
-            let candidate = !v.is_empty()
-                && v.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\r'))
-                    == v;
-            if !candidate {
-                self.many = true;
-                self.distinct.clear();
+            if v.is_empty() || trim(v) != v {
+                self.not_enum();
             } else if !self.distinct.contains(v) {
                 if self.distinct.len() >= max_enum {
-                    self.many = true;
-                    self.distinct.clear();
+                    self.not_enum();
                 } else {
                     self.distinct.insert(v.to_string());
                 }
             }
         }
     }
+
+    /// Gives up on an enumeration: too many values, or one that cannot
+    /// be a member.
+    fn not_enum(&mut self) {
+        self.many = true;
+        self.distinct.clear();
+    }
+}
+
+/// `s` without XML whitespace at its ends.
+fn trim(s: &str) -> &str {
+    s.trim_matches([' ', '\t', '\n', '\r'])
 }
 
 /// A simple type: a built-in name, or a restriction of one.
@@ -609,10 +610,7 @@ impl Learner {
 
     fn characters(&mut self, text: &str) {
         if let Some(f) = self.stack.last_mut() {
-            if text.bytes().any(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
-            {
-                f.text_nonws = true;
-            }
+            f.text_nonws |= !super::is_space(text);
             f.text.push_str(text);
         }
     }
@@ -906,17 +904,7 @@ impl Learner {
             && !v.distinct.is_empty()
             && v.count >= 2 * v.distinct.len() as u64
         {
-            let trimmed = v.distinct.iter().all(|k| {
-                !k.is_empty()
-                    && k.trim_matches(|c| {
-                        matches!(c, ' ' | '\t' | '\n' | '\r')
-                    }) == k
-            });
-            if trimmed {
-                return Simple::Enumeration(
-                    v.distinct.iter().cloned().collect(),
-                );
-            }
+            return Simple::Enumeration(v.distinct.iter().cloned().collect());
         }
         Simple::Builtin("string")
     }

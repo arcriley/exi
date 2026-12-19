@@ -17,7 +17,7 @@
 //! significant bit. A partial last octet is held until it fills,
 //! [`Encoder::align`] pads it with zeros, or the encoder is finished.
 
-use crate::coding::{Channel, Decoder, Encoder, Sink};
+use crate::coding::{Channel, Decoder, Encoder, Sink, Split};
 use crate::{Error, ErrorKind, Result};
 
 /// Writes bits into a sink.
@@ -225,8 +225,7 @@ impl<S: Sink> Encoder for BitEncoder<S> {
 /// # Ok::<(), exi::Error>(())
 /// ```
 pub struct BitDecoder<'a> {
-    first: &'a [u8],
-    second: &'a [u8],
+    input: Split<'a>,
     bit: u64,
 }
 
@@ -241,7 +240,7 @@ impl<'a> BitDecoder<'a> {
     /// # Ok::<(), exi::Error>(())
     /// ```
     pub fn new(input: &'a [u8], start_bit: u64) -> Self {
-        BitDecoder { first: input, second: &[], bit: start_bit }
+        Self::split(input, &[], start_bit)
     }
     /// Reads `first` then `second` as one input (the two parts of a
     /// ring buffer).
@@ -253,28 +252,18 @@ impl<'a> BitDecoder<'a> {
     /// # Ok::<(), exi::Error>(())
     /// ```
     pub fn split(first: &'a [u8], second: &'a [u8], start_bit: u64) -> Self {
-        BitDecoder { first, second, bit: start_bit }
+        BitDecoder { input: Split { first, second }, bit: start_bit }
     }
     fn len_bits(&self) -> u64 {
-        8 * (self.first.len() + self.second.len()) as u64
+        8 * self.input.len() as u64
     }
-    // The next 57 bits are contiguous at every starting offset.
+    /// The next 64 bits from the current octet, shifted so the next
+    /// bit is the highest: at least 57 bits that follow, at every
+    /// offset. `None` when the 8 octets are not contiguous.
     #[inline]
     fn word(&self) -> Option<u64> {
-        let i = (self.bit / 8) as usize;
-        let tail = if i < self.first.len() {
-            &self.first[i..]
-        } else {
-            self.second.get(i - self.first.len()..)?
-        };
+        let tail = self.input.tail((self.bit / 8) as usize)?;
         Some(u64::from_be_bytes(*tail.first_chunk()?) << (self.bit % 8))
-    }
-    fn octet(&self, i: usize) -> u8 {
-        if i < self.first.len() {
-            self.first[i]
-        } else {
-            self.second[i - self.first.len()]
-        }
     }
 }
 
@@ -296,7 +285,7 @@ impl Decoder for BitDecoder<'_> {
             let start = (self.bit / 8) as usize;
             let n = end.div_ceil(8) as usize - start;
             let mut buf = [0; 8];
-            super::copy_split(self.first, self.second, start, &mut buf[..n]);
+            self.input.copy(start, &mut buf[..n]);
             u64::from_be_bytes(buf) << (self.bit % 8)
         });
         self.bit = end;
@@ -332,14 +321,14 @@ impl Decoder for BitDecoder<'_> {
         let off = (self.bit % 8) as u32;
         if off == 0 {
             // Aligned: the octets are in the input as they are.
-            super::copy_split(self.first, self.second, start, out);
+            self.input.copy(start, out);
         } else {
             // Each octet is the low bits of one input octet and the high
             // bits of the next. The bounds check above leaves `off` bits
             // of the last needed octet, so `i + 1` is in range.
             for (i, o) in out.iter_mut().enumerate() {
-                let hi = self.octet(start + i) << off;
-                let lo = self.octet(start + i + 1) >> (8 - off);
+                let hi = self.input.at(start + i) << off;
+                let lo = self.input.at(start + i + 1) >> (8 - off);
                 *o = hi | lo;
             }
         }

@@ -14,7 +14,7 @@
 //! hand over each message the moment it ends (frames), and the
 //! reader can copy runs of ASCII characters straight out of its input.
 
-use crate::coding::{Channel, Decoder, Encoder, Sink};
+use crate::coding::{Channel, Decoder, Encoder, Sink, Split};
 use crate::{Error, ErrorKind, Result};
 
 /// Writes byte-aligned values to a sink. Octets go to the sink as soon
@@ -140,8 +140,7 @@ impl<S: Sink> Encoder for ByteEncoder<S> {
 /// # Ok::<(), exi::Error>(())
 /// ```
 pub struct ByteDecoder<'a> {
-    first: &'a [u8],
-    second: &'a [u8],
+    input: Split<'a>,
     pos: usize,
 }
 
@@ -154,7 +153,7 @@ impl<'a> ByteDecoder<'a> {
     /// # Ok::<(), exi::Error>(())
     /// ```
     pub fn new(first: &'a [u8], second: &'a [u8]) -> Self {
-        ByteDecoder { first, second, pos: 0 }
+        ByteDecoder { input: Split { first, second }, pos: 0 }
     }
     /// Octets not yet read.
     ///
@@ -165,7 +164,7 @@ impl<'a> ByteDecoder<'a> {
     /// assert_eq!(d.remaining(), 2);
     /// ```
     pub fn remaining(&self) -> usize {
-        self.first.len() + self.second.len() - self.pos
+        self.input.len() - self.pos
     }
     /// The next up to `n` unread octets, without consuming them, as the
     /// run that is contiguous in memory. The string decoder uses it to
@@ -179,14 +178,8 @@ impl<'a> ByteDecoder<'a> {
     /// assert_eq!(d.peek_contiguous(3), b"c");
     /// ```
     pub fn peek_contiguous(&self, n: usize) -> &'a [u8] {
-        if self.pos < self.first.len() {
-            let end = self.first.len().min(self.pos + n);
-            &self.first[self.pos..end]
-        } else {
-            let start = self.pos - self.first.len();
-            let end = self.second.len().min(start + n);
-            &self.second[start..end]
-        }
+        let run = self.input.tail(self.pos).unwrap_or_default();
+        &run[..run.len().min(n)]
     }
     /// Consumes `n` octets already seen through `peek_contiguous`.
     ///
@@ -219,7 +212,7 @@ impl Decoder for ByteDecoder<'_> {
         }
         let mut v: u64 = 0;
         for i in 0..n {
-            v |= (self.byte_at(self.pos + i) as u64) << (8 * i);
+            v |= (self.input.at(self.pos + i) as u64) << (8 * i);
         }
         if (v >> width) != 0 {
             return Err(Error::new(
@@ -237,7 +230,7 @@ impl Decoder for ByteDecoder<'_> {
                 "input ends inside binary content",
             ));
         }
-        super::copy_split(self.first, self.second, self.pos, out);
+        self.input.copy(self.pos, out);
         self.pos += out.len();
         Ok(())
     }
@@ -269,15 +262,5 @@ impl Decoder for ByteDecoder<'_> {
             }
         }
         taken
-    }
-}
-
-impl ByteDecoder<'_> {
-    fn byte_at(&self, i: usize) -> u8 {
-        if i < self.first.len() {
-            self.first[i]
-        } else {
-            self.second[i - self.first.len()]
-        }
     }
 }

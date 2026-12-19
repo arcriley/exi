@@ -22,21 +22,17 @@ impl<'g> Document<'g> {
                 return ptr::null_mut();
             }
             let s = self.d().strings;
-            let mut a = (*(el as *mut RawNode)).properties;
-            while !a.is_null() {
-                let (u, l) = ((*a).uriId, (*a).localId);
-                if u != NO_ID
-                    && l != NO_ID
-                    && s.locals().resolve(StrId::from_raw(l))
-                        == name.local_name()
-                    && s.uris().resolve(StrId::from_raw(u)) == name.uri()
-                {
-                    return a;
-                }
-                a = (*a).next;
-            }
+            list((*(el as *mut RawNode)).properties)
+                .find(|&a| {
+                    let (u, l) = ((*a).uriId, (*a).localId);
+                    u != NO_ID
+                        && l != NO_ID
+                        && s.locals().resolve(StrId::from_raw(l))
+                            == name.local_name()
+                        && s.uris().resolve(StrId::from_raw(u)) == name.uri()
+                })
+                .unwrap_or(ptr::null_mut())
         }
-        ptr::null_mut()
     }
 
     /// Sets an attribute, adding it or replacing its value

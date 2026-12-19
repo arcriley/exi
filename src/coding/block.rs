@@ -353,13 +353,12 @@ impl BlockRead {
             // (compression), or in the input (pre-compression).
             self.groups.push(0..total);
         } else {
-            let mut at = 0;
             let small: usize = order.channels[..order.split]
                 .iter()
                 .map(|(_, v)| v.len())
                 .sum();
             self.groups.push(0..small);
-            at += small;
+            let mut at = small;
             for (_, v) in &order.channels[order.split..] {
                 self.groups.push(at..at + v.len());
                 at += v.len();

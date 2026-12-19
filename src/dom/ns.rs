@@ -67,12 +67,9 @@ impl<'g> Document<'g> {
         }
         // SAFETY: walking a live element's declarations.
         unsafe {
-            let mut ns = (*el).nsDef;
             let mut last: *mut RawNs = ptr::null_mut();
-            while !ns.is_null() {
-                let p =
-                    (!(*ns).prefix.is_null()).then(|| str_at((*ns).prefix));
-                if p == prefix {
+            for ns in list((*el).nsDef) {
+                if ns_prefix(ns) == prefix {
                     return if str_at((*ns).href) == uri {
                         Ok(ns)
                     } else {
@@ -80,7 +77,6 @@ impl<'g> Document<'g> {
                     };
                 }
                 last = ns;
-                ns = (*ns).next;
             }
             let new = self.new_ns(prefix, uri)?;
             if prefix.is_none() && !uri.is_empty() {
@@ -146,14 +142,9 @@ impl<'g> Document<'g> {
         // SAFETY: walking live ancestors and their declarations.
         unsafe {
             while !e.is_null() && (*e).r#type == EXI_ELEMENT_NODE {
-                let mut ns = (*e).nsDef;
-                while !ns.is_null() {
-                    let p = (!(*ns).prefix.is_null())
-                        .then(|| str_at((*ns).prefix));
-                    if p == prefix {
-                        return Some(ns);
-                    }
-                    ns = (*ns).next;
+                let ns = list((*e).nsDef).find(|&ns| ns_prefix(ns) == prefix);
+                if ns.is_some() {
+                    return ns;
                 }
                 e = (*e).parent;
             }
@@ -178,18 +169,13 @@ impl<'g> Document<'g> {
         // SAFETY: as `find_ns`.
         unsafe {
             while !e.is_null() && (*e).r#type == EXI_ELEMENT_NODE {
-                let mut ns = (*e).nsDef;
-                while !ns.is_null() {
-                    if str_at((*ns).href) == uri
+                let ns = list((*e).nsDef).find(|&ns| {
+                    str_at((*ns).href) == uri
                         && !(prefixed && (*ns).prefix.is_null())
-                    {
-                        let p = (!(*ns).prefix.is_null())
-                            .then(|| str_at((*ns).prefix));
-                        if self.find_ns(el, p) == Some(ns) {
-                            return Some(ns);
-                        }
-                    }
-                    ns = (*ns).next;
+                        && self.find_ns(el, ns_prefix(ns)) == Some(ns)
+                });
+                if ns.is_some() {
+                    return ns;
                 }
                 e = (*e).parent;
             }
@@ -261,9 +247,7 @@ impl<'g> Document<'g> {
         }
         let el = self.scope_element(node)?;
         // SAFETY: as `search_ns`.
-        self.find_ns_by_href(el, uri, false).map(|ns| unsafe {
-            (!(*ns).prefix.is_null()).then(|| str_at((*ns).prefix))
-        })
+        self.find_ns_by_href(el, uri, false).map(|ns| unsafe { ns_prefix(ns) })
     }
 
     /// The namespaces declared on an element: `(prefix, uri)`, `None`
@@ -287,23 +271,16 @@ impl<'g> Document<'g> {
     /// ```
     pub fn namespaces(&self, element: NodeId) -> Vec<(Option<&str>, &str)> {
         let p = self.p(element);
-        let mut out = Vec::new();
         // SAFETY: a live element's declarations; their strings live as
         // long as `&self`.
         unsafe {
             if (*p).r#type != EXI_ELEMENT_NODE {
-                return out;
+                return Vec::new();
             }
-            let mut ns = (*(p as *mut RawNode)).nsDef;
-            while !ns.is_null() {
-                out.push((
-                    (!(*ns).prefix.is_null()).then(|| str_at((*ns).prefix)),
-                    str_at((*ns).href),
-                ));
-                ns = (*ns).next;
-            }
+            list((*(p as *mut RawNode)).nsDef)
+                .map(|ns| (ns_prefix(ns), str_at((*ns).href)))
+                .collect()
         }
-        out
     }
 
     /// The element whose scope applies at `node`: itself, an
@@ -325,12 +302,7 @@ impl<'g> Document<'g> {
     pub(super) fn fix_ns(&mut self, el: *mut RawNode, mode: Declare) -> Result<()> {
         // SAFETY: a live element.
         unsafe {
-            let u = (*el).uriId;
-            let uri: &'g str = if u == NO_ID {
-                ""
-            } else {
-                self.d().strings.uris().resolve(StrId::from_raw(u))
-            };
+            let uri = name_str::<Uri>(self.d().strings, (*el).uriId);
             if uri.is_empty() {
                 (*el).ns = ptr::null_mut();
                 // An element in no namespace under a default namespace
@@ -347,12 +319,11 @@ impl<'g> Document<'g> {
             }
             // The declaration it has, if still in scope and right.
             let cur = (*el).ns;
-            if !cur.is_null() && str_at((*cur).href) == uri {
-                let p =
-                    (!(*cur).prefix.is_null()).then(|| str_at((*cur).prefix));
-                if self.find_ns(el, p) == Some(cur) {
-                    return Ok(());
-                }
+            if !cur.is_null()
+                && str_at((*cur).href) == uri
+                && self.find_ns(el, ns_prefix(cur)) == Some(cur)
+            {
+                return Ok(());
             }
             // The wanted prefix if it is bound to this URI here; else
             // any binding of the URI; else a new declaration on the
@@ -390,10 +361,7 @@ impl<'g> Document<'g> {
             // A declaration made for the element's own name goes first:
             // `<x xmlns="…" xmlns:a="…">`, as people write it.
             if (*el).nsDef != ns
-                && self.declares_prefix(
-                    el,
-                    (!(*ns).prefix.is_null()).then(|| str_at((*ns).prefix)),
-                )
+                && self.declares_prefix(el, ns_prefix(ns))
                 && (*ns).next.is_null()
             {
                 let mut d = (*el).nsDef;
@@ -441,18 +409,7 @@ impl<'g> Document<'g> {
     /// Whether `el` itself declares `prefix`.
     pub(super) fn declares_prefix(&self, el: *mut RawNode, prefix: Option<&str>) -> bool {
         // SAFETY: walking a live element's declarations.
-        unsafe {
-            let mut d = (*el).nsDef;
-            while !d.is_null() {
-                if (!(*d).prefix.is_null()).then(|| str_at((*d).prefix))
-                    == prefix
-                {
-                    return true;
-                }
-                d = (*d).next;
-            }
-        }
-        false
+        unsafe { list((*el).nsDef).any(|d| ns_prefix(d) == prefix) }
     }
 
     pub(super) fn free_prefix(&mut self, el: *mut RawNode) -> String {
@@ -471,12 +428,7 @@ impl<'g> Document<'g> {
     pub(super) fn fix_attr_ns(&mut self, a: *mut RawAttr, mode: Declare) -> Result<()> {
         // SAFETY: a live attribute on a live element.
         unsafe {
-            let u = (*a).uriId;
-            let uri: &'g str = if u == NO_ID {
-                ""
-            } else {
-                self.d().strings.uris().resolve(StrId::from_raw(u))
-            };
+            let uri = name_str::<Uri>(self.d().strings, (*a).uriId);
             if uri.is_empty() {
                 (*a).ns = ptr::null_mut();
                 return Ok(());
@@ -534,10 +486,8 @@ impl<'g> Document<'g> {
         unsafe {
             for element in subtree_elements(el) {
                 self.fix_ns(element, mode)?;
-                let mut attr = (*element).properties;
-                while !attr.is_null() {
+                for attr in list((*element).properties) {
                     self.fix_attr_ns(attr, mode)?;
-                    attr = (*attr).next;
                 }
             }
         }

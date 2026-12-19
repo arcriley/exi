@@ -20,7 +20,7 @@ use core::ptr;
 
 use super::raw::*;
 use super::{Document, XmlParseOptions, append_raw};
-use crate::strings::{GlobalStrings, StrId, Uri};
+use crate::strings::{GlobalStrings, Local, Prefix, StrId, Uri};
 use crate::xml::reader::XML_NS;
 use crate::xml::whole::{self, Lines, Qname, Target};
 
@@ -58,7 +58,7 @@ pub(super) fn parse<'g>(
     let s = whole::text(xml, &opts.limits)?;
     let mut doc = Document::new(strings);
     doc.reserve_for_xml(s.as_bytes());
-    let no_uri = doc.intern_uri("").ok()?.index();
+    let no_uri = doc.intern::<Uri>("").ok()?.index();
     let mut t = Tree {
         doc,
         strings,
@@ -81,15 +81,6 @@ pub(super) fn parse<'g>(
 }
 
 impl<'s> Tree<'s, '_> {
-    /// Appends a new comment or PI under `parent`, or the document.
-    fn place(&mut self, parent: Option<*mut RawNode>, n: super::NodeId) {
-        let parent = parent.unwrap_or_else(|| self.doc.doc_ptr().cast());
-        let p = self.doc.p(n);
-        // SAFETY: a new node appended to a live element or the
-        // document.
-        unsafe { append_raw(parent as *mut RawCommon, p) };
-    }
-
     /// The prefix id for `prefix`, interned and held once.
     fn prefix_id(&mut self, prefix: &'s str) -> Option<u32> {
         if let Some(&(_, id)) =
@@ -97,7 +88,7 @@ impl<'s> Tree<'s, '_> {
         {
             return Some(id);
         }
-        let id = self.doc.intern_prefix(prefix).ok()?.index();
+        let id = self.doc.intern::<Prefix>(prefix).ok()?.index();
         self.prefixes.push((prefix, id));
         Some(id)
     }
@@ -112,7 +103,7 @@ impl<'s> Target<'s> for Tree<'s, '_> {
     type Key = (u32, u32);
 
     fn name(&mut self, prefix: &'s str, local: &'s str) -> Option<Ids> {
-        let id = self.doc.intern_local(local).ok()?;
+        let id = self.doc.intern::<Local>(local).ok()?;
         let prefix_id =
             if prefix.is_empty() { NO_ID } else { self.prefix_id(prefix)? };
         Some(Ids {
@@ -136,16 +127,14 @@ impl<'s> Target<'s> for Tree<'s, '_> {
         // As `DocumentBuilder::start_ev` makes it.
         let p = self.doc.alloc_node(EXI_ELEMENT_NODE);
         let el = p as *mut RawNode;
-        let parent = parent.unwrap_or_else(|| self.doc.doc_ptr().cast());
-        // SAFETY: a new element appended to a live element or the
-        // document.
+        self.doc.place(parent, p);
+        // SAFETY: the new element.
         unsafe {
             (*el).localId = name.t.local;
             (*el).name = name.t.local_ptr;
             (*el).line = line.min(u16::MAX as u32) as u16;
-            append_raw(parent as *mut RawCommon, p);
             if name.t.prefix_id != NO_ID {
-                swap_want_prefix_id(p, name.t.prefix_id);
+                set_want_prefix_id(p, name.t.prefix_id);
             }
         }
         self.last = ptr::null_mut();
@@ -165,7 +154,7 @@ impl<'s> Target<'s> for Tree<'s, '_> {
         // SAFETY: a new declaration.
         let uri_id = unsafe { (*ns).uriId };
         // Held once here for every element and attribute in it.
-        self.doc.hold_uri(StrId::<Uri>::from_raw(uri_id));
+        self.doc.hold(StrId::<Uri>::from_raw(uri_id));
         Some((ns, uri_id))
     }
 
@@ -181,7 +170,7 @@ impl<'s> Target<'s> for Tree<'s, '_> {
 
     fn xml_ns(&mut self) -> Option<(*mut RawNs, u32)> {
         if self.xml_ns.is_none() {
-            let u = self.doc.intern_uri(XML_NS).ok()?.index();
+            let u = self.doc.intern::<Uri>(XML_NS).ok()?.index();
             self.xml_ns = Some((self.doc.xml_ns().ok()?, u));
         }
         self.xml_ns
@@ -221,7 +210,7 @@ impl<'s> Target<'s> for Tree<'s, '_> {
                 (*ap).prev = self.last;
             }
             if name.t.prefix_id != NO_ID {
-                swap_want_prefix_id(a, name.t.prefix_id);
+                set_want_prefix_id(a, name.t.prefix_id);
             }
         }
         self.last = ap;
@@ -256,7 +245,7 @@ impl<'s> Target<'s> for Tree<'s, '_> {
         _: usize,
     ) -> Option<()> {
         let n = self.doc.new_comment(text);
-        self.place(parent, n);
+        self.doc.place(parent, self.doc.p(n));
         Some(())
     }
 
@@ -268,7 +257,7 @@ impl<'s> Target<'s> for Tree<'s, '_> {
         _: usize,
     ) -> Option<()> {
         let n = self.doc.new_pi(target, data);
-        self.place(parent, n);
+        self.doc.place(parent, self.doc.p(n));
         Some(())
     }
 }

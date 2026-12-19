@@ -28,6 +28,30 @@ use crate::coding::byte_aligned::{ByteDecoder, ByteEncoder};
 use crate::coding::{Channel, Decoder, Encoder, Sink};
 use crate::{Coding, Options, Result};
 
+/// Calls `$call` on whichever encoder `$self` holds, bound to `$e`.
+macro_rules! each_encoder {
+    ($self:expr, $e:ident => $call:expr) => {
+        match $self {
+            BodyEncoder::Byte($e) => $call,
+            #[cfg(feature = "bit-packed")]
+            BodyEncoder::Bit($e) => $call,
+            #[cfg(feature = "compression")]
+            BodyEncoder::Block($e) => $call,
+        }
+    };
+}
+
+/// As `each_encoder`, for the decoders.
+macro_rules! each_decoder {
+    ($self:expr, $d:ident => $call:expr) => {
+        match $self {
+            BodyDecoder::Byte($d) => $call,
+            #[cfg(feature = "bit-packed")]
+            BodyDecoder::Bit($d) => $call,
+        }
+    };
+}
+
 /// Writes a body bit-packed or byte-aligned.
 pub(crate) enum BodyEncoder<S: Sink> {
     Byte(ByteEncoder<S>),
@@ -63,80 +87,32 @@ impl<S: Sink> BodyEncoder<S> {
         }
     }
     pub fn sink(&self) -> &S {
-        match self {
-            BodyEncoder::Byte(e) => e.sink(),
-            #[cfg(feature = "bit-packed")]
-            BodyEncoder::Bit(e) => e.sink(),
-            #[cfg(feature = "compression")]
-            BodyEncoder::Block(e) => e.sink(),
-        }
+        each_encoder!(self, e => e.sink())
     }
     pub fn sink_mut(&mut self) -> &mut S {
-        match self {
-            BodyEncoder::Byte(e) => e.sink_mut(),
-            #[cfg(feature = "bit-packed")]
-            BodyEncoder::Bit(e) => e.sink_mut(),
-            #[cfg(feature = "compression")]
-            BodyEncoder::Block(e) => e.sink_mut(),
-        }
+        each_encoder!(self, e => e.sink_mut())
     }
     /// Pads a bit-packed body to an octet, and returns the sink.
     pub fn into_sink(self) -> S {
-        match self {
-            BodyEncoder::Byte(e) => e.into_sink(),
-            #[cfg(feature = "bit-packed")]
-            BodyEncoder::Bit(e) => e.into_sink(),
-            #[cfg(feature = "compression")]
-            BodyEncoder::Block(e) => e.into_sink(),
-        }
+        each_encoder!(self, e => e.into_sink())
     }
 }
 
 impl<S: Sink> Encoder for BodyEncoder<S> {
     fn nbit(&mut self, ch: Channel, value: u32, width: u8) -> Result<()> {
-        match self {
-            BodyEncoder::Byte(e) => e.nbit(ch, value, width),
-            #[cfg(feature = "bit-packed")]
-            BodyEncoder::Bit(e) => e.nbit(ch, value, width),
-            #[cfg(feature = "compression")]
-            BodyEncoder::Block(e) => e.nbit(ch, value, width),
-        }
+        each_encoder!(self, e => e.nbit(ch, value, width))
     }
     fn octets(&mut self, ch: Channel, data: &[u8]) -> Result<()> {
-        match self {
-            BodyEncoder::Byte(e) => e.octets(ch, data),
-            #[cfg(feature = "bit-packed")]
-            BodyEncoder::Bit(e) => e.octets(ch, data),
-            #[cfg(feature = "compression")]
-            BodyEncoder::Block(e) => e.octets(ch, data),
-        }
+        each_encoder!(self, e => e.octets(ch, data))
     }
     fn align(&mut self) -> Result<()> {
-        match self {
-            BodyEncoder::Byte(e) => e.align(),
-            #[cfg(feature = "bit-packed")]
-            BodyEncoder::Bit(e) => e.align(),
-            #[cfg(feature = "compression")]
-            BodyEncoder::Block(e) => e.align(),
-        }
+        each_encoder!(self, e => e.align())
     }
     fn bit_position(&self) -> u64 {
-        match self {
-            BodyEncoder::Byte(e) => e.bit_position(),
-            #[cfg(feature = "bit-packed")]
-            BodyEncoder::Bit(e) => e.bit_position(),
-            #[cfg(feature = "compression")]
-            BodyEncoder::Block(e) => e.bit_position(),
-        }
+        each_encoder!(self, e => e.bit_position())
     }
     fn flush(&mut self) -> Result<u8> {
-        match self {
-            BodyEncoder::Byte(e) => e.flush(),
-            #[cfg(feature = "bit-packed")]
-            BodyEncoder::Bit(e) => e.flush(),
-            #[cfg(feature = "compression")]
-            BodyEncoder::Block(e) => e.flush(),
-        }
+        each_encoder!(self, e => e.flush())
     }
 }
 
@@ -172,34 +148,18 @@ impl<'a> BodyDecoder<'a> {
 impl Decoder for BodyDecoder<'_> {
     #[inline]
     fn nbit(&mut self, ch: Channel, width: u8) -> Result<u32> {
-        match self {
-            BodyDecoder::Byte(d) => d.nbit(ch, width),
-            #[cfg(feature = "bit-packed")]
-            BodyDecoder::Bit(d) => d.nbit(ch, width),
-        }
+        each_decoder!(self, d => d.nbit(ch, width))
     }
     fn octets(&mut self, ch: Channel, out: &mut [u8]) -> Result<()> {
-        match self {
-            BodyDecoder::Byte(d) => d.octets(ch, out),
-            #[cfg(feature = "bit-packed")]
-            BodyDecoder::Bit(d) => d.octets(ch, out),
-        }
+        each_decoder!(self, d => d.octets(ch, out))
     }
     fn align(&mut self) {
-        match self {
-            BodyDecoder::Byte(d) => d.align(),
-            #[cfg(feature = "bit-packed")]
-            BodyDecoder::Bit(d) => d.align(),
-        }
+        each_decoder!(self, d => d.align())
     }
     /// For a bit-packed body, counted from the start of `first`,
     /// including the starting offset.
     fn bit_position(&self) -> u64 {
-        match self {
-            BodyDecoder::Byte(d) => d.bit_position(),
-            #[cfg(feature = "bit-packed")]
-            BodyDecoder::Bit(d) => d.bit_position(),
-        }
+        each_decoder!(self, d => d.bit_position())
     }
     fn take_ascii(
         &mut self,
@@ -207,10 +167,6 @@ impl Decoder for BodyDecoder<'_> {
         max: usize,
         out: &mut String,
     ) -> usize {
-        match self {
-            BodyDecoder::Byte(d) => d.take_ascii(ch, max, out),
-            #[cfg(feature = "bit-packed")]
-            BodyDecoder::Bit(d) => d.take_ascii(ch, max, out),
-        }
+        each_decoder!(self, d => d.take_ascii(ch, max, out))
     }
 }

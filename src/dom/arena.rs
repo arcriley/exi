@@ -221,9 +221,9 @@ pub(crate) struct NodeArena {
     foreign: Vec<(*mut ChunkHeader, u32)>,
     /// True once any node from `chunks` has been adopted into another document.
     adopted_out: bool,
-    free_elem: Vec<(*mut ElemBox, *mut ChunkHeader)>,
-    free_attr: Vec<(*mut AttrBox, *mut ChunkHeader)>,
-    free_node: Vec<(*mut NodeBox, *mut ChunkHeader)>,
+    free_elem: FreeList<ElemBox>,
+    free_attr: FreeList<AttrBox>,
+    free_node: FreeList<NodeBox>,
     /// Byte chunks `(start, capacity)` for text too long to store inline;
     /// the last is the active one.
     text: Vec<(*mut u8, usize)>,
@@ -234,6 +234,32 @@ pub(crate) struct NodeArena {
     /// Taken from the block's own pointer, so borrows of the document
     /// made later leave it valid.
     home: *mut NodeArena,
+}
+
+/// Free slots of one kind, each with its chunk.
+type FreeList<T> = Vec<(*mut T, *mut ChunkHeader)>;
+
+/// A box the arena allocates: each kind has its own free slots.
+pub(crate) trait Slot: Sized {
+    fn free_list(a: &mut NodeArena) -> &mut FreeList<Self>;
+}
+
+impl Slot for ElemBox {
+    fn free_list(a: &mut NodeArena) -> &mut FreeList<Self> {
+        &mut a.free_elem
+    }
+}
+
+impl Slot for AttrBox {
+    fn free_list(a: &mut NodeArena) -> &mut FreeList<Self> {
+        &mut a.free_attr
+    }
+}
+
+impl Slot for NodeBox {
+    fn free_list(a: &mut NodeArena) -> &mut FreeList<Self> {
+        &mut a.free_node
+    }
 }
 
 /// Text up to this many bytes goes in the text arena; longer text gets
@@ -355,46 +381,21 @@ impl NodeArena {
         }
     }
 
+    /// Puts `val` in a free slot of its kind, or in new space.
     #[inline]
-    pub fn alloc_elem(&mut self, val: ElemBox) -> *mut RawCommon {
-        let p = if let Some((p, hdr)) = self.free_elem.pop() {
-            // SAFETY: `hdr` is an owned live chunk and `p` is an unallocated slot.
-            unsafe { (*hdr).live += 1 };
-            p
-        } else {
-            self.bump(size_of::<ElemBox>(), 1) as *mut ElemBox
+    pub fn alloc<T: Slot>(&mut self, val: T) -> *mut RawCommon {
+        let p = match T::free_list(self).pop() {
+            Some((p, hdr)) => {
+                // SAFETY: `hdr` is a live chunk of this arena.
+                unsafe { (*hdr).live += 1 };
+                p
+            }
+            None => self.bump(size_of::<T>(), 1) as *mut T,
         };
-        // SAFETY: `p` is properly aligned and writable for `ElemBox`.
+        // SAFETY: `p` is an unallocated slot, aligned and writable for
+        // `T`.
         unsafe { ptr::write(p, val) };
-        p as *mut RawCommon
-    }
-
-    #[inline]
-    pub fn alloc_attr(&mut self, val: AttrBox) -> *mut RawCommon {
-        let p = if let Some((p, hdr)) = self.free_attr.pop() {
-            // SAFETY: as `alloc_elem`.
-            unsafe { (*hdr).live += 1 };
-            p
-        } else {
-            self.bump(size_of::<AttrBox>(), 1) as *mut AttrBox
-        };
-        // SAFETY: `p` is properly aligned and writable for `AttrBox`.
-        unsafe { ptr::write(p, val) };
-        p as *mut RawCommon
-    }
-
-    #[inline]
-    pub fn alloc_node(&mut self, val: NodeBox) -> *mut RawCommon {
-        let p = if let Some((p, hdr)) = self.free_node.pop() {
-            // SAFETY: as `alloc_elem`.
-            unsafe { (*hdr).live += 1 };
-            p
-        } else {
-            self.bump(size_of::<NodeBox>(), 1) as *mut NodeBox
-        };
-        // SAFETY: `p` is properly aligned and writable for `NodeBox`.
-        unsafe { ptr::write(p, val) };
-        p as *mut RawCommon
+        p.cast()
     }
 
     /// Allocates an attribute and its child text node contiguously when
@@ -418,9 +419,7 @@ impl NodeArena {
                 (ap as *mut RawCommon, tp as *mut RawCommon)
             }
         } else {
-            let ap = self.alloc_attr(attr);
-            let tp = self.alloc_node(text);
-            (ap, tp)
+            (self.alloc(attr), self.alloc(text))
         }
     }
 
@@ -485,15 +484,9 @@ impl NodeArena {
         hdr: *mut ChunkHeader,
     ) {
         match kind {
-            EXI_ELEMENT_NODE => {
-                self.free_elem.push((p as *mut ElemBox, hdr));
-            }
-            EXI_ATTRIBUTE_NODE => {
-                self.free_attr.push((p as *mut AttrBox, hdr));
-            }
-            _ => {
-                self.free_node.push((p as *mut NodeBox, hdr));
-            }
+            EXI_ELEMENT_NODE => self.free_elem.push((p.cast(), hdr)),
+            EXI_ATTRIBUTE_NODE => self.free_attr.push((p.cast(), hdr)),
+            _ => self.free_node.push((p.cast(), hdr)),
         }
     }
 

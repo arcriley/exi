@@ -98,7 +98,9 @@ use core::ptr::{self, NonNull};
 use hashbrown::HashSet;
 use rustc_hash::FxBuildHasher;
 
-use crate::strings::{GlobalStrings, Local, Prefix, StrId, Uri};
+use crate::strings::{
+    GlobalStrings, GlobalTable, Held, Kind, Local, Prefix, StrId, Uri,
+};
 use crate::{
     AsName, Doctype, Error, ErrorKind, GlobalName, Name, OwnedValue, Result,
     Value,
@@ -226,6 +228,40 @@ impl IdSet {
     }
 }
 
+/// A global string table a document holds names of, with the document's
+/// record of the ids it holds.
+trait HeldKind: Kind {
+    fn table(s: &GlobalStrings) -> &GlobalTable<Self>;
+    fn held<'d>(d: &'d mut DocInner<'_>) -> &'d mut IdSet;
+}
+
+impl HeldKind for Uri {
+    fn table(s: &GlobalStrings) -> &GlobalTable<Self> {
+        s.uris()
+    }
+    fn held<'d>(d: &'d mut DocInner<'_>) -> &'d mut IdSet {
+        &mut d.held_uris
+    }
+}
+
+impl HeldKind for Local {
+    fn table(s: &GlobalStrings) -> &GlobalTable<Self> {
+        s.locals()
+    }
+    fn held<'d>(d: &'d mut DocInner<'_>) -> &'d mut IdSet {
+        &mut d.held_locals
+    }
+}
+
+impl HeldKind for Prefix {
+    fn table(s: &GlobalStrings) -> &GlobalTable<Self> {
+        s.prefixes()
+    }
+    fn held<'d>(d: &'d mut DocInner<'_>) -> &'d mut IdSet {
+        &mut d.held_prefixes
+    }
+}
+
 /// The document's heap block. `raw` is first, so a `*mut RawDoc` is a
 /// `*mut DocInner`.
 #[repr(C)]
@@ -273,7 +309,6 @@ impl Drop for Document<'_> {
         unsafe {
             {
                 let inner = &mut *d;
-                let strings = inner.strings;
                 for slot in inner.heap_nodes.drain(..) {
                     let p = inner.ptrs[slot as usize];
                     if p.is_null() {
@@ -295,15 +330,9 @@ impl Drop for Document<'_> {
                         _ => drop_node_payload(p),
                     }
                 }
-                for id in inner.held_uris.held.drain(..) {
-                    strings.uris().release(StrId::from_raw(id));
-                }
-                for id in inner.held_locals.held.drain(..) {
-                    strings.locals().release(StrId::from_raw(id));
-                }
-                for id in inner.held_prefixes.held.drain(..) {
-                    strings.prefixes().release(StrId::from_raw(id));
-                }
+                release_held::<Uri>(inner);
+                release_held::<Local>(inner);
+                release_held::<Prefix>(inner);
                 inner.arena.drop_all(&inner.ptrs);
                 free_ns_list(inner.raw.oldNs);
             }
@@ -312,18 +341,48 @@ impl Drop for Document<'_> {
     }
 }
 
+/// The string of a name id; `""` for `NO_ID`.
+fn name_str<K: HeldKind>(strings: &GlobalStrings, id: u32) -> &str {
+    if id == NO_ID {
+        ""
+    } else {
+        K::table(strings).resolve(StrId::from_raw(id))
+    }
+}
+
+/// Whether `s` is XML whitespace only, or empty.
+fn is_space(s: &str) -> bool {
+    s.bytes().all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
+}
+
+impl DocInner<'_> {
+    /// Frees a node's slot: ids of the node are no longer valid.
+    fn release_slot(&mut self, slot: u32) {
+        let i = slot as usize;
+        self.ptrs[i] = ptr::null_mut();
+        self.gens[i] = self.gens[i].wrapping_add(1);
+        self.free.push(slot);
+    }
+}
+
+/// Gives back the references the document holds in one table.
+fn release_held<K: HeldKind>(d: &mut DocInner<'_>) {
+    let table = K::table(d.strings);
+    for id in K::held(d).held.drain(..) {
+        table.release(StrId::from_raw(id));
+    }
+}
+
 /// Frees a list of namespace declarations.
 ///
 /// # Safety
 ///
 /// Each entry is a live `NsBox`, freed once.
-unsafe fn free_ns_list(mut ns: *mut RawNs) {
-    while !ns.is_null() {
-        // SAFETY: the caller's contract.
-        unsafe {
-            let next = (*ns).next;
+unsafe fn free_ns_list(ns: *mut RawNs) {
+    // SAFETY: the caller's contract.
+    unsafe {
+        for ns in list(ns) {
             drop(Box::from_raw(ns as *mut NsBox<'_>));
-            ns = next;
         }
     }
 }
@@ -508,14 +567,24 @@ impl<'g> Document<'g> {
         })
     }
 
+    /// The slot of a live node: 0 for the document itself.
+    ///
+    /// # Safety
+    ///
+    /// `p` is a live node.
+    unsafe fn slot_of(&self, p: *mut RawCommon) -> u32 {
+        if p == self.doc_ptr() as *mut RawCommon {
+            0
+        } else {
+            // SAFETY: the caller's contract.
+            unsafe { node_slot(p) }
+        }
+    }
+
     /// The id of a node of this document, from its pointer.
     pub(crate) fn id(&self, p: *mut RawCommon) -> NodeId {
         // SAFETY: `p` is a node of this document.
-        let index = if p == self.doc_ptr() as *mut RawCommon {
-            0
-        } else {
-            unsafe { node_slot(p) }
-        };
+        let index = unsafe { self.slot_of(p) };
         NodeId { index, generation: self.d().gens[index as usize] }
     }
 
@@ -579,11 +648,8 @@ impl<'g> Document<'g> {
         &self,
         p: *mut RawCommon,
     ) -> Option<NodeId> {
-        let index = if p == self.doc_ptr().cast() {
-            0
-        } else {
-            unsafe { node_slot(p) }
-        };
+        // SAFETY: the caller's contract.
+        let index = unsafe { self.slot_of(p) };
         let d = self.d();
         let ptr = *d.ptrs.get(index as usize)?;
         (ptr == p).then_some(NodeId { index, generation: d.gens[index as usize] })
@@ -638,6 +704,16 @@ impl<'g> Document<'g> {
         }
     }
 
+    /// Appends a new node to the open element `parent`, or to the
+    /// document when none is open.
+    #[inline]
+    fn place(&mut self, parent: Option<*mut RawNode>, p: *mut RawCommon) {
+        let parent = parent.map_or(self.doc_ptr().cast(), |el| el.cast());
+        // SAFETY: callers pass a new node of this document and a live
+        // element of it.
+        unsafe { append_raw(parent, p) };
+    }
+
     fn reserve_slot(&mut self) -> u32 {
         let d = self.dm();
         match d.free.pop() {
@@ -655,13 +731,13 @@ impl<'g> Document<'g> {
         let doc = self.doc_ptr();
         let d = self.dm();
         let p = if kind == EXI_ELEMENT_NODE {
-            d.arena.alloc_elem(ElemBox {
+            d.arena.alloc(ElemBox {
                 raw: RawNode::blank(kind, doc),
                 slot,
                 want_prefix: NO_ID,
             })
         } else {
-            d.arena.alloc_node(NodeBox {
+            d.arena.alloc(NodeBox {
                 raw: RawNode::blank(kind, doc),
                 x: Extra::new(slot),
             })
@@ -674,7 +750,7 @@ impl<'g> Document<'g> {
         let slot = self.reserve_slot();
         let doc = self.doc_ptr();
         let d = self.dm();
-        let p = d.arena.alloc_attr(AttrBox {
+        let p = d.arena.alloc(AttrBox {
             raw: RawAttr::blank(doc),
             slot,
             want_prefix: NO_ID,
@@ -690,15 +766,16 @@ impl<'g> Document<'g> {
         let t_slot = self.reserve_slot();
         let doc = self.doc_ptr();
         let d = self.dm();
-        let mut text_raw = RawNode::blank(EXI_TEXT_NODE, doc);
-        text_raw.name = TEXT_NAME.as_ptr();
         let (ap, tp) = d.arena.alloc_attr_and_node(
             AttrBox {
                 raw: RawAttr::blank(doc),
                 slot: a_slot,
                 want_prefix: NO_ID,
             },
-            NodeBox { raw: text_raw, x: Extra::new(t_slot) },
+            NodeBox {
+                raw: RawNode::blank(EXI_TEXT_NODE, doc),
+                x: Extra::new(t_slot),
+            },
         );
         d.ptrs[a_slot as usize] = ap;
         d.ptrs[t_slot as usize] = tp;
@@ -726,95 +803,60 @@ impl<'g> Document<'g> {
 
     fn alloc_text_raw(&mut self, text: &str) -> *mut RawCommon {
         let p = self.alloc_node(EXI_TEXT_NODE);
-        // SAFETY: `p` is new.
-        unsafe { (*p).name = TEXT_NAME.as_ptr() };
         self.set_text(p, text);
         p
     }
 
     fn alloc_value_raw(&mut self, value: OwnedValue) -> *mut RawCommon {
         let p = self.alloc_node(EXI_TEXT_NODE);
-        // SAFETY: `p` is new.
-        unsafe { (*p).name = TEXT_NAME.as_ptr() };
         self.set_typed(p, value);
         p
     }
 
     fn alloc_value_ref_raw(&mut self, value: &Value<'_>) -> *mut RawCommon {
         let p = self.alloc_node(EXI_TEXT_NODE);
-        // SAFETY: `p` is new.
-        unsafe { (*p).name = TEXT_NAME.as_ptr() };
         self.set_value(p, value);
         p
     }
 
+    /// Holds a live id: the document takes a reference the first time.
     #[inline]
-    fn hold_uri(&mut self, id: StrId<Uri>) {
+    fn hold<K: HeldKind>(&mut self, id: StrId<K>) {
         let d = self.dm();
-        if d.held_uris.insert(id.index()) {
-            d.strings.uris().retain(id);
+        let table = K::table(d.strings);
+        if K::held(d).insert(id.index()) {
+            table.retain(id);
         }
     }
 
-    #[inline]
-    fn hold_local(&mut self, id: StrId<Local>) {
-        let d = self.dm();
-        if d.held_locals.insert(id.index()) {
-            d.strings.locals().retain(id);
+    /// As [`hold`](Self::hold), taking over the reference of `h`.
+    fn keep<K: HeldKind>(&mut self, h: Held<'_, K>) -> StrId<K> {
+        let id = h.id();
+        if K::held(self.dm()).insert(id.index()) {
+            core::mem::forget(h);
         }
+        id
     }
 
-    #[inline]
-    fn hold_prefix(&mut self, id: StrId<Prefix>) {
-        let d = self.dm();
-        if d.held_prefixes.insert(id.index()) {
-            d.strings.prefixes().retain(id);
-        }
-    }
-
-    fn intern_uri(&mut self, s: &str) -> Result<StrId<Uri>> {
-        let tbl = self.d().strings.uris();
-        if let Some(id) = tbl.get(s) {
-            self.hold_uri(id);
+    /// The id of `s`, held by the document.
+    fn intern<K: HeldKind>(&mut self, s: &str) -> Result<StrId<K>> {
+        let table = K::table(self.d().strings);
+        if let Some(id) = table.get(s) {
+            self.hold(id);
             return Ok(id);
         }
-        let id = tbl.intern_id(s)?;
-        if !self.dm().held_uris.insert(id.index()) {
-            tbl.release(id);
-        }
-        Ok(id)
-    }
-
-    fn intern_local(&mut self, s: &str) -> Result<StrId<Local>> {
-        let tbl = self.d().strings.locals();
-        if let Some(id) = tbl.get(s) {
-            self.hold_local(id);
-            return Ok(id);
-        }
-        let id = tbl.intern_id(s)?;
-        if !self.dm().held_locals.insert(id.index()) {
-            tbl.release(id);
-        }
-        Ok(id)
-    }
-
-    fn intern_prefix(&mut self, s: &str) -> Result<StrId<Prefix>> {
-        let tbl = self.d().strings.prefixes();
-        if let Some(id) = tbl.get(s) {
-            self.hold_prefix(id);
-            return Ok(id);
-        }
-        let id = tbl.intern_id(s)?;
-        if !self.dm().held_prefixes.insert(id.index()) {
-            tbl.release(id);
+        // A new entry comes with a reference, which the document keeps.
+        let id = table.intern_id(s)?;
+        if !K::held(self.dm()).insert(id.index()) {
+            table.release(id);
         }
         Ok(id)
     }
 
     /// Sets the node's name from `name`, holding its strings on the document.
     fn set_name(&mut self, p: *mut RawCommon, name: Name<'_>) -> Result<()> {
-        let uri = self.intern_uri(name.uri())?;
-        let local = self.intern_local(name.local_name())?;
+        let uri = self.intern::<Uri>(name.uri())?;
+        let local = self.intern::<Local>(name.local_name())?;
         let s = self.d().strings;
         // SAFETY: the caller supplies a live element or attribute.
         unsafe { Self::install_name_ids(p, s, uri, local) };
@@ -825,8 +867,8 @@ impl<'g> Document<'g> {
     /// to `self.strings()`, retaining each distinct id at most once per
     /// document.
     fn set_name_global(&mut self, p: *mut RawCommon, g: GlobalName) {
-        self.hold_uri(g.uri);
-        self.hold_local(g.local);
+        self.hold(g.uri);
+        self.hold(g.local);
         let s = self.d().strings;
         // SAFETY: `g` belongs to `s` and is held by `self`.
         unsafe { Self::install_name_ids(p, s, g.uri, g.local) };
@@ -865,31 +907,30 @@ impl<'g> Document<'g> {
         p: *mut RawCommon,
         prefix: Option<&str>,
     ) -> Result<()> {
-        let new_id = match prefix.filter(|p| !p.is_empty()) {
-            Some(pre) => self.intern_prefix(pre)?.index(),
-            None => NO_ID,
+        let id = match prefix.filter(|p| !p.is_empty()) {
+            Some(pre) => Some(self.intern(pre)?),
+            None => None,
         };
-        // SAFETY: a live element or attribute.
-        unsafe { swap_want_prefix_id(p, new_id) };
+        self.want_prefix_id(p, id);
         Ok(())
     }
 
-    /// Sets the wanted prefix from an already-interned `PrefixId` in
-    /// `self.strings()` (infallible, used by `detach_ns`).
-    fn want_prefix_id_retain(
+    /// As [`want_prefix`](Self::want_prefix), from an id in
+    /// `self.strings()`, so it cannot fail.
+    fn want_prefix_id(
         &mut self,
         p: *mut RawCommon,
         id: Option<StrId<Prefix>>,
     ) {
         let new_id = match id {
-            Some(pid) => {
-                self.hold_prefix(pid);
-                pid.index()
+            Some(id) => {
+                self.hold(id);
+                id.index()
             }
             None => NO_ID,
         };
         // SAFETY: a live element or attribute.
-        unsafe { swap_want_prefix_id(p, new_id) };
+        unsafe { set_want_prefix_id(p, new_id) };
     }
 
     fn want_prefix_str(&self, p: *mut RawCommon) -> Option<&'g str> {
@@ -972,17 +1013,10 @@ impl<'g> Document<'g> {
                 return Ok(());
             }
         }
-        if let Some(name) = self.name(attr).map(|n| {
-            (
-                alloc::string::ToString::to_string(n.uri()),
-                alloc::string::ToString::to_string(n.local_name()),
-            )
-        }) {
-            if let Some(old) = self
-                .attribute_node(element, (name.0.as_str(), name.1.as_str()))
-            {
-                self.remove(old);
-            }
+        let same =
+            self.name(attr).and_then(|n| self.attribute_node(element, n));
+        if let Some(old) = same {
+            self.remove(old);
         }
         self.unlink(attr);
         // SAFETY: an unlinked attribute onto a live element.
@@ -1141,76 +1175,44 @@ impl<'g> Document<'g> {
     }
 
     fn set_typed(&mut self, p: *mut RawCommon, v: OwnedValue) {
-        match v {
-            OwnedValue::Str(s) => self.set_text(p, &s),
-            OwnedValue::Bool(b) => unsafe {
-                (*(p as *mut RawNode)).content = ptr::null_mut();
-                extra_mut(p).payload = Payload::Bool(b);
+        match Payload::scalar(&v.as_value()) {
+            Some(x) => self.set_scalar(p, x),
+            None => match v {
+                OwnedValue::Str(s) => self.set_text(p, &s),
+                v => self.set_boxed(p, v),
             },
-            OwnedValue::BoolDigit(b) => unsafe {
-                (*(p as *mut RawNode)).content = ptr::null_mut();
-                extra_mut(p).payload = Payload::BoolDigit(b);
-            },
-            OwnedValue::Int(i) => unsafe {
-                (*(p as *mut RawNode)).content = ptr::null_mut();
-                extra_mut(p).payload = Payload::Int(i);
-            },
-            OwnedValue::Float(f) => unsafe {
-                (*(p as *mut RawNode)).content = ptr::null_mut();
-                extra_mut(p).payload = Payload::Float(f);
-            },
-            OwnedValue::Decimal(d) => unsafe {
-                (*(p as *mut RawNode)).content = ptr::null_mut();
-                extra_mut(p).payload = Payload::Decimal {
-                    negative: d.negative,
-                    fraction_digits: d.fraction_digits,
-                    integral: d.integral,
-                    fraction: d.fraction,
-                };
-            },
-            v => {
-                // SAFETY: as in `set_text`.
-                unsafe {
-                    (*(p as *mut RawNode)).content = ptr::null_mut();
-                    let x = extra_mut(p);
-                    let slot = x.slot;
-                    x.payload = Payload::Typed(Box::new(v));
-                    self.dm().heap_nodes.push(slot);
-                }
-            }
         }
     }
 
     fn set_value(&mut self, p: *mut RawCommon, v: &Value<'_>) {
-        match *v {
+        match v {
             Value::Str(s) => self.set_text(p, s),
-            Value::Bool(b) => unsafe {
-                (*(p as *mut RawNode)).content = ptr::null_mut();
-                extra_mut(p).payload = Payload::Bool(b);
+            v => match Payload::scalar(v) {
+                Some(x) => self.set_scalar(p, x),
+                None => self.set_boxed(p, v.to_owned()),
             },
-            Value::BoolDigit(b) => unsafe {
-                (*(p as *mut RawNode)).content = ptr::null_mut();
-                extra_mut(p).payload = Payload::BoolDigit(b);
-            },
-            Value::Int(i) => unsafe {
-                (*(p as *mut RawNode)).content = ptr::null_mut();
-                extra_mut(p).payload = Payload::Int(i);
-            },
-            Value::Float(f) => unsafe {
-                (*(p as *mut RawNode)).content = ptr::null_mut();
-                extra_mut(p).payload = Payload::Float(f);
-            },
-            Value::Decimal(d) => unsafe {
-                (*(p as *mut RawNode)).content = ptr::null_mut();
-                extra_mut(p).payload = Payload::Decimal {
-                    negative: d.negative,
-                    fraction_digits: d.fraction_digits,
-                    integral: d.integral,
-                    fraction: d.fraction,
-                };
-            },
-            _ => self.set_typed(p, v.to_owned()),
         }
+    }
+
+    /// Sets a value kept inline in the node.
+    fn set_scalar(&mut self, p: *mut RawCommon, x: Payload) {
+        // SAFETY: as in `set_text`.
+        unsafe {
+            (*(p as *mut RawNode)).content = ptr::null_mut();
+            extra_mut(p).payload = x;
+        }
+    }
+
+    /// Sets a value kept in a heap box.
+    fn set_boxed(&mut self, p: *mut RawCommon, v: OwnedValue) {
+        // SAFETY: as in `set_text`.
+        let slot = unsafe {
+            (*(p as *mut RawNode)).content = ptr::null_mut();
+            let x = extra_mut(p);
+            x.payload = Payload::Typed(Box::new(v));
+            x.slot
+        };
+        self.dm().heap_nodes.push(slot);
     }
 
     // ----- creating nodes -----
@@ -1286,8 +1288,6 @@ impl<'g> Document<'g> {
     /// ```
     pub fn new_comment(&mut self, text: &str) -> NodeId {
         let p = self.alloc_node(EXI_COMMENT_NODE);
-        // SAFETY: `p` is new.
-        unsafe { (*p).name = COMMENT_NAME.as_ptr() };
         self.set_text(p, text);
         self.id(p)
     }
@@ -1508,11 +1508,7 @@ unsafe fn collect_ns(el: *mut RawNode, out: &mut Vec<*mut RawNs>) {
     // SAFETY: the caller's contract.
     unsafe {
         for element in subtree_elements(el) {
-            let mut ns = (*element).nsDef;
-            while !ns.is_null() {
-                out.push(ns);
-                ns = (*ns).next;
-            }
+            out.extend(list((*element).nsDef));
         }
     }
 }

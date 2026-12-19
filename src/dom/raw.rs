@@ -235,6 +235,26 @@ pub(crate) enum Payload {
     Pi(Box<PiText>),
 }
 
+impl Payload {
+    /// The inline form of a value that needs no heap memory; `None`
+    /// for the others, strings included.
+    pub fn scalar(v: &Value<'_>) -> Option<Payload> {
+        Some(match *v {
+            Value::Bool(b) => Payload::Bool(b),
+            Value::BoolDigit(b) => Payload::BoolDigit(b),
+            Value::Int(i) => Payload::Int(i),
+            Value::Float(f) => Payload::Float(f),
+            Value::Decimal(d) => Payload::Decimal {
+                negative: d.negative,
+                fraction_digits: d.fraction_digits,
+                integral: d.integral,
+                fraction: d.fraction,
+            },
+            _ => return None,
+        })
+    }
+}
+
 /// A processing instruction's target and data.
 pub(crate) type PiText = (CBuf, CBuf);
 
@@ -416,12 +436,90 @@ pub(crate) unsafe fn str_at<'a>(p: *const u8) -> &'a str {
     }
 }
 
+/// A C struct in a list linked by `next`.
+pub(crate) trait Linked {
+    /// # Safety
+    ///
+    /// `p` is live.
+    unsafe fn next(p: *mut Self) -> *mut Self;
+}
+
+impl Linked for RawNode {
+    unsafe fn next(p: *mut Self) -> *mut Self {
+        // SAFETY: the caller's contract.
+        unsafe { (*p).next }
+    }
+}
+
+impl Linked for RawAttr {
+    unsafe fn next(p: *mut Self) -> *mut Self {
+        // SAFETY: the caller's contract.
+        unsafe { (*p).next }
+    }
+}
+
+impl Linked for RawNs {
+    unsafe fn next(p: *mut Self) -> *mut Self {
+        // SAFETY: the caller's contract.
+        unsafe { (*p).next }
+    }
+}
+
+/// `first` and everything linked after it; nothing when it is null.
+/// The link is read before an item is returned, so the item may be
+/// freed.
+///
+/// # Safety
+///
+/// The list stays live while the iterator is in use, but for the items
+/// already returned.
+pub(crate) unsafe fn list<T: Linked>(
+    first: *mut T,
+) -> impl Iterator<Item = *mut T> {
+    let live = |p: *mut T| (!p.is_null()).then_some(p);
+    // SAFETY: the caller's contract.
+    core::iter::successors(live(first), move |&p| live(unsafe { T::next(p) }))
+}
+
+/// A declaration's prefix; `None` for the default namespace.
+///
+/// # Safety
+///
+/// As [`str_at`], for the prefix of a live declaration.
+pub(crate) unsafe fn ns_prefix<'a>(ns: *mut RawNs) -> Option<&'a str> {
+    // SAFETY: the caller's contract.
+    unsafe { (!(*ns).prefix.is_null()).then(|| str_at((*ns).prefix)) }
+}
+
+/// The `ns` field of an element or attribute; null for other nodes.
+///
+/// # Safety
+///
+/// `p` is a live node.
+pub(crate) unsafe fn ns_field(p: *mut RawCommon) -> *mut *mut RawNs {
+    // SAFETY: the caller's contract.
+    unsafe {
+        match (*p).r#type {
+            EXI_ELEMENT_NODE => &raw mut (*(p as *mut RawNode)).ns,
+            EXI_ATTRIBUTE_NODE => &raw mut (*(p as *mut RawAttr)).ns,
+            _ => ptr::null_mut(),
+        }
+    }
+}
+
 impl RawNode {
+    /// A node of `kind` with no links. Text and comments have their
+    /// fixed names.
     pub(crate) fn blank(kind: c_int, doc: *mut RawDoc) -> RawNode {
+        let name = match kind {
+            EXI_TEXT_NODE => TEXT_NAME.as_ptr(),
+            EXI_COMMENT_NODE => COMMENT_NAME.as_ptr(),
+            _ => ptr::null(),
+        };
         RawNode {
             _private: ptr::null_mut(),
             r#type: kind,
-            name: ptr::null(),
+            name,
             children: ptr::null_mut(),
             last: ptr::null_mut(),
             parent: ptr::null_mut(),
@@ -567,23 +665,19 @@ pub(crate) unsafe fn want_prefix_id(p: *mut RawCommon) -> u32 {
     }
 }
 
-/// Sets the wanted prefix id of an element or attribute, returning the
-/// previous id (`NO_ID` when none).
+/// Sets the wanted prefix id of an element or attribute (`NO_ID` for
+/// none).
 ///
 /// # Safety
 ///
 /// `p` is a live element or attribute node, exclusively borrowed.
-pub(crate) unsafe fn swap_want_prefix_id(p: *mut RawCommon, id: u32) -> u32 {
+pub(crate) unsafe fn set_want_prefix_id(p: *mut RawCommon, id: u32) {
     // SAFETY: the caller's contract.
     unsafe {
         match (*p).r#type {
-            EXI_ELEMENT_NODE => {
-                core::mem::replace(&mut (*(p as *mut ElemBox)).want_prefix, id)
-            }
-            EXI_ATTRIBUTE_NODE => {
-                core::mem::replace(&mut (*(p as *mut AttrBox)).want_prefix, id)
-            }
-            _ => NO_ID,
+            EXI_ELEMENT_NODE => (*(p as *mut ElemBox)).want_prefix = id,
+            EXI_ATTRIBUTE_NODE => (*(p as *mut AttrBox)).want_prefix = id,
+            _ => {}
         }
     }
 }

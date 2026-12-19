@@ -87,19 +87,49 @@ fn check_nbit(value: u32, width: u8) -> Result<()> {
     Ok(())
 }
 
-/// Fills `out` from `first` and `second` read as one input, starting
-/// at octet `pos`. The caller has checked that the input is long
-/// enough.
-fn copy_split(first: &[u8], second: &[u8], pos: usize, out: &mut [u8]) {
-    let (a, b) = if pos < first.len() {
-        let n = (first.len() - pos).min(out.len());
-        (&first[pos..pos + n], &second[..out.len() - n])
-    } else {
-        let p = pos - first.len();
-        (&[][..], &second[p..p + out.len()])
-    };
-    out[..a.len()].copy_from_slice(a);
-    out[a.len()..].copy_from_slice(b);
+/// Input in two parts read as one: the two halves of a ring buffer's
+/// filled region, or one slice and an empty one.
+#[derive(Clone, Copy)]
+struct Split<'a> {
+    first: &'a [u8],
+    second: &'a [u8],
+}
+
+impl<'a> Split<'a> {
+    fn len(&self) -> usize {
+        self.first.len() + self.second.len()
+    }
+
+    /// The octet at `i`.
+    fn at(&self, i: usize) -> u8 {
+        match self.first.get(i) {
+            Some(&b) => b,
+            None => self.second[i - self.first.len()],
+        }
+    }
+
+    /// The octets from `i` that are contiguous in memory: the rest of
+    /// the part `i` is in. `None` past the end.
+    fn tail(&self, i: usize) -> Option<&'a [u8]> {
+        match self.first.get(i..) {
+            Some(t) if !t.is_empty() => Some(t),
+            _ => self.second.get(i - self.first.len()..),
+        }
+    }
+
+    /// Fills `out` from octet `pos` on. The caller has checked that the
+    /// input is long enough.
+    fn copy(&self, pos: usize, out: &mut [u8]) {
+        let (a, b) = if pos < self.first.len() {
+            let n = (self.first.len() - pos).min(out.len());
+            (&self.first[pos..pos + n], &self.second[..out.len() - n])
+        } else {
+            let p = pos - self.first.len();
+            (&[][..], &self.second[p..p + out.len()])
+        };
+        out[..a.len()].copy_from_slice(a);
+        out[a.len()..].copy_from_slice(b);
+    }
 }
 
 /// Where encoded octets go.

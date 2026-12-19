@@ -205,8 +205,10 @@ impl<'g> DocumentBuilder<'g> {
     /// # Ok::<(), exi::Error>(())
     /// ```
     pub fn into_document(mut self) -> Document<'g> {
-        let _ = self.flush();
-        let _ = self.settle();
+        if let Ok(open) = self.open_element() {
+            let _ = self.flush(open);
+            let _ = self.settle(open);
+        }
         self.doc
     }
 
@@ -263,18 +265,8 @@ impl<'g> DocumentBuilder<'g> {
 
     /// Chooses the open element's namespace, once its declarations are
     /// in.
-    fn settle(&mut self) -> Result<()> {
-        if self.pending {
-            self.pending = false;
-            if let Some(el) = self.open_element()? {
-                self.doc.fix_ns(el, super::Declare::Here)?;
-            }
-        }
-        Ok(())
-    }
-
     #[inline]
-    fn settle_el(&mut self, open: Option<*mut RawNode>) -> Result<()> {
+    fn settle(&mut self, open: Option<*mut RawNode>) -> Result<()> {
         if self.pending {
             self.pending = false;
             if let Some(el) = open {
@@ -284,22 +276,13 @@ impl<'g> DocumentBuilder<'g> {
         Ok(())
     }
 
-    fn flush(&mut self) -> Result<()> {
-        let open = self.open_element()?;
-        self.flush_to(open)
-    }
-
     #[inline]
-    fn flush_to(&mut self, open: Option<*mut RawNode>) -> Result<()> {
+    fn flush(&mut self, open: Option<*mut RawNode>) -> Result<()> {
         if self.text.is_empty() {
             return Ok(());
         }
         let drop_it = open.is_none()
-            || (self.ignore_blanks
-                && self
-                    .text
-                    .bytes()
-                    .all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r')));
+            || (self.ignore_blanks && super::is_space(&self.text));
         if drop_it {
             self.text.clear();
             return Ok(());
@@ -311,13 +294,29 @@ impl<'g> DocumentBuilder<'g> {
         Ok(())
     }
 
-    fn place_to(&mut self, open: Option<*mut RawNode>, n: NodeId) {
-        let parent =
-            open.unwrap_or_else(|| self.doc.doc_ptr().cast()) as *mut RawCommon;
-        let p = self.doc.p(n);
-        // SAFETY: a new node appended to the open element or the
-        // document.
-        unsafe { append_raw(parent, p) };
+    /// Adds a leaf made by `make`, after the text before it.
+    fn leaf(
+        &mut self,
+        open: Option<*mut RawNode>,
+        make: impl FnOnce(&mut Document<'g>) -> NodeId,
+    ) -> Result<()> {
+        self.flush(open)?;
+        self.settle(open)?;
+        let n = make(&mut self.doc);
+        self.doc.place(open, self.doc.p(n));
+        Ok(())
+    }
+
+    /// Sets the name and wanted prefix of a new element or attribute.
+    fn set_name(&mut self, p: *mut RawCommon, name: Name<'_>) -> Result<()> {
+        match name.global_for(self.doc.strings()) {
+            Some(g) => self.doc.set_name_global(p, g),
+            None => self.doc.set_name(p, name)?,
+        }
+        if name.prefix().is_some() {
+            self.doc.want_prefix(p, name.prefix())?;
+        }
+        Ok(())
     }
 
     fn start_ev(
@@ -325,26 +324,16 @@ impl<'g> DocumentBuilder<'g> {
         open: Option<*mut RawNode>,
         name: Name<'_>,
     ) -> Result<()> {
-        self.flush_to(open)?;
-        self.settle_el(open)?;
+        self.flush(open)?;
+        self.settle(open)?;
         let p = self.doc.alloc_node(EXI_ELEMENT_NODE);
-        if let Some(g) = name.global_for(self.doc.strings()) {
-            self.doc.set_name_global(p, g);
-        } else {
-            self.doc.set_name(p, name)?;
-        }
+        self.set_name(p, name)?;
         let has_prefix = name.prefix().is_some();
-        if has_prefix {
-            self.doc.want_prefix(p, name.prefix())?;
-        }
         let el = p as *mut RawNode;
-        let parent =
-            open.unwrap_or_else(|| self.doc.doc_ptr().cast()) as *mut RawCommon;
-        // SAFETY: a new element appended to the open element or the
-        // document.
+        self.doc.place(open, p);
+        // SAFETY: the new element, and the open one.
         let need_settle = unsafe {
             (*el).line = self.line.min(u16::MAX as u32) as u16;
-            append_raw(parent, p);
             if name.uri().is_empty() {
                 self.doc.has_default_ns()
             } else if let Some(par) = open.filter(|&par| {
@@ -395,19 +384,12 @@ impl<'g> DocumentBuilder<'g> {
         v: &Value<'_>,
     ) -> Result<()> {
         super::check_attribute_name(name)?;
-        self.settle_el(open)?;
+        self.settle(open)?;
         let el = open.ok_or_else(|| {
             Error::new(ErrorKind::State, "an attribute outside an element")
         })?;
         let (a, tp) = self.doc.alloc_attr_and_text();
-        if let Some(g) = name.global_for(self.doc.strings()) {
-            self.doc.set_name_global(a, g);
-        } else {
-            self.doc.set_name(a, name)?;
-        }
-        if name.prefix().is_some() {
-            self.doc.want_prefix(a, name.prefix())?;
-        }
+        self.set_name(a, name)?;
         let attr_ptr = a as *mut RawAttr;
         // SAFETY: a new attribute on the open element. `last_attr` is
         // invalidated on `document_mut` and element changes.
@@ -438,11 +420,11 @@ impl<'g> DocumentBuilder<'g> {
         let Some(el) = open else {
             return Ok(()); // whitespace around the root element
         };
-        self.settle_el(open)?;
+        self.settle(open)?;
         match v {
             Value::Str(s) => self.text.push_str(s),
             v => {
-                self.flush_to(open)?;
+                self.flush(open)?;
                 let tp = self.doc.alloc_value_ref_raw(v);
                 // SAFETY: a new text node appended to the live open element.
                 unsafe { append_raw(el as *mut RawCommon, tp) };
@@ -627,39 +609,25 @@ impl EventSink for DocumentBuilder<'_> {
                         ));
                     }
                 }
-                self.flush_to(open)?;
-                self.settle_el(open)?;
+                self.flush(open)?;
+                self.settle(open)?;
                 self.stack.pop();
                 self.last_attr = ptr::null_mut();
                 Ok(())
             }
-            Event::Comment(t) => {
-                self.flush_to(open)?;
-                self.settle_el(open)?;
-                let n = self.doc.new_comment(t);
-                self.place_to(open, n);
-                Ok(())
-            }
+            Event::Comment(t) => self.leaf(open, |doc| doc.new_comment(t)),
             Event::ProcessingInstruction { target, data } => {
-                self.flush_to(open)?;
-                self.settle_el(open)?;
-                let n = self.doc.new_pi(target, data);
-                self.place_to(open, n);
-                Ok(())
+                self.leaf(open, |doc| doc.new_pi(target, data))
             }
             Event::EntityReference(name) => {
-                self.flush_to(open)?;
-                self.settle_el(open)?;
-                let n = self.doc.new_entity_ref(name);
-                self.place_to(open, n);
-                Ok(())
+                self.leaf(open, |doc| doc.new_entity_ref(name))
             }
             Event::Doctype(d) => {
                 self.doc.set_doctype(*d);
                 Ok(())
             }
             Event::EndDocument => {
-                self.flush_to(open)?;
+                self.flush(open)?;
                 if !self.stack.is_empty() {
                     return Err(Error::new(
                         ErrorKind::State,
@@ -806,17 +774,11 @@ impl<'g> Document<'g> {
     fn stream_xml(
         strings: &'g GlobalStrings,
         xml: &[u8],
-        mut b: DocumentBuilder<'g>,
+        b: DocumentBuilder<'g>,
         opts: &XmlParseOptions,
     ) -> Result<Document<'g>> {
-        use crate::grammar::GrammarSet;
-        let set = GrammarSet::schemaless();
-        let g = set.attach(strings)?;
-        b.doc.reserve_for_xml(xml);
-        Self::xml_events(&g, xml, opts, |ev, meta| b.event_at(ev, meta))?;
-        let mut doc = b.finish()?;
-        doc.shrink_slots();
-        Ok(doc)
+        let set = crate::grammar::GrammarSet::schemaless();
+        Self::stream_xml_with(&set.attach(strings)?, xml, b, opts)
     }
 
     /// Parses XML with names seeded by an attached XSD or EXIG grammar.
@@ -844,22 +806,18 @@ impl<'g> Document<'g> {
         if let Some(doc) = super::parse::parse(g.strings(), xml, opts) {
             return Ok(doc);
         }
-        let mut b =
-            DocumentBuilder::new(g.strings()).ignore_blanks(opts.ignore_blanks);
-        b.doc.reserve_for_xml(xml);
-        Self::xml_events(g, xml, opts, |ev, meta| b.event_at(ev, meta))?;
-        let mut doc = b.finish()?;
-        doc.shrink_slots();
-        Ok(doc)
+        let b = DocumentBuilder::new(g.strings())
+            .ignore_blanks(opts.ignore_blanks);
+        Self::stream_xml_with(g, xml, b, opts)
     }
 
     #[cfg(feature = "xml")]
-    fn xml_events(
+    fn stream_xml_with(
         g: &crate::grammar::Grammars<'_>,
         xml: &[u8],
+        mut b: DocumentBuilder<'g>,
         opts: &XmlParseOptions,
-        mut visit: impl FnMut(&Event<'_>, Option<&EventMeta>) -> Result<()>,
-    ) -> Result<()> {
+    ) -> Result<Document<'g>> {
         use crate::xml::{XmlConfig, XmlReader};
         let mut x: XmlReader = XmlReader::from_slice(
             XmlConfig::new()
@@ -870,8 +828,11 @@ impl<'g> Document<'g> {
             g,
             xml,
         );
-        x.visit(|ev, meta| visit(ev, opts.lines.then_some(meta)))?;
-        Ok(())
+        b.doc.reserve_for_xml(xml);
+        x.visit(|ev, meta| b.event_at(ev, opts.lines.then_some(meta)))?;
+        let mut doc = b.finish()?;
+        doc.shrink_slots();
+        Ok(doc)
     }
 
     /// The direct parser alone: `None` where [`parse_xml`](Self::parse_xml)
@@ -903,11 +864,7 @@ impl<'g> Document<'g> {
     /// # Ok::<(), exi::Error>(())
     /// ```
     pub fn write(&self, sink: &mut impl EventSink) -> Result<()> {
-        let mut e = self.events();
-        while let Step::Event(ev, _) = e.next()? {
-            sink.event(&ev)?;
-        }
-        Ok(())
+        self.events().send(sink)
     }
 
     /// Writes one element and everything inside it, with the namespace
@@ -931,11 +888,7 @@ impl<'g> Document<'g> {
         element: NodeId,
         sink: &mut impl EventSink,
     ) -> Result<()> {
-        let mut e = self.subtree_events(element);
-        while let Step::Event(ev, _) = e.next()? {
-            sink.event(&ev)?;
-        }
-        Ok(())
+        self.subtree_events(element).send(sink)
     }
 
     /// The document as events: an [`EventSource`].
@@ -986,15 +939,11 @@ impl<'g> Document<'g> {
             if (*p).r#type == EXI_ELEMENT_NODE {
                 let mut e = p as *mut RawNode;
                 while !e.is_null() && (*e).r#type == EXI_ELEMENT_NODE {
-                    let mut ns = (*e).nsDef;
-                    while !ns.is_null() {
-                        if !top_ns.iter().any(|&o| {
-                            (*o).prefix.is_null() == (*ns).prefix.is_null()
-                                && str_at((*o).prefix) == str_at((*ns).prefix)
-                        }) {
+                    for ns in list((*e).nsDef) {
+                        let prefix = ns_prefix(ns);
+                        if !top_ns.iter().any(|&o| ns_prefix(o) == prefix) {
                             top_ns.push(ns);
                         }
-                        ns = (*ns).next;
                     }
                     e = (*e).parent;
                 }
@@ -1106,6 +1055,13 @@ pub struct DocEvents<'d, 'g> {
 }
 
 impl DocEvents<'_, '_> {
+    fn send(mut self, sink: &mut impl EventSink) -> Result<()> {
+        while let Step::Event(ev, _) = self.next()? {
+            sink.event(&ev)?;
+        }
+        Ok(())
+    }
+
     /// The state after node `p` is done.
     fn after(&self, p: *mut RawCommon) -> St {
         if p == self.top {

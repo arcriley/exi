@@ -46,67 +46,9 @@ impl Model {
             )
         })?;
         let entries = &set.entries;
-        let name_of = |id: crate::NameId| -> OwnedName {
-            OwnedName::new(
-                entries.uris()[id.uri as usize],
-                entries.locals(id.uri)[id.local as usize],
-            )
-        };
-        let mut w = Walk {
-            types: Numbered::new(s.types.len()),
-            elements: Numbered::new(s.elements.len()),
-            simple: Numbered::new(s.simple.len()),
-            walked: alloc::vec![false; s.types.len()],
-        };
-        // Named types first: the XML Schema built-in types by local
-        // name, then the others by URI then local name.
-        let mut named: Vec<usize> = (0..s.types.len())
-            .filter(|&i| s.types[i].name.is_some())
-            .collect();
-        named.sort_by_key(|&i| {
-            let n = s.types[i].name.as_ref().expect("named");
-            (&*n.uri != XS, &*n.uri, &*n.local)
-        });
-        for &t in &named {
-            w.types.add(t);
-        }
-        // Then a depth-first walk from the built-in types (so their
-        // simple types come first too), the globals, then the other
-        // named types.
-        for &t in &named {
-            if s.types[t].name.as_ref().is_some_and(|n| &*n.uri == XS) {
-                w.ty(s, t);
-            }
-        }
-        let mut globals: Vec<ElementId> = s.globals.clone();
-        globals.sort_by_key(|g| local_first(&s.elem(*g).name));
-        for g in &globals {
-            w.element(s, g.0 as usize);
-        }
-        for &t in &named {
-            w.ty(s, t);
-        }
-        // Elements no walk reaches still name FragmentContent entries.
-        for e in 0..s.elements.len() {
-            w.element(s, e);
-        }
-
-        let mut m = Model::default();
-        let fixed = InitialEntries::schema().build()?;
-        for (u, uri) in entries.uris().iter().enumerate() {
-            let known = fixed.uris().iter().position(|x| x == uri);
-            let locals: Vec<String> = entries
-                .locals(u as u32)
-                .iter()
-                .filter(|l| {
-                    known.is_none_or(|k| !fixed.locals(k as u32).contains(l))
-                })
-                .map(|l| l.to_string())
-                .collect();
-            if known.is_none() || !locals.is_empty() {
-                m.strings.push((uri.to_string(), locals));
-            }
-        }
+        let (w, globals) = Walk::of(s);
+        let strings = added_strings(entries)?;
+        let mut m = Model { strings, ..Model::default() };
         for &old in &w.simple.order {
             m.simple.push(match &s.simple[old] {
                 Representation::List(i) => {
@@ -123,41 +65,7 @@ impl Model {
         }
         for &old in &w.types.order {
             let td = &s.types[old];
-            let order = state_order(&td.states);
-            let mut states = Vec::with_capacity(order.order.len());
-            for &st in &order.order {
-                let prods = td.states[st]
-                    .iter()
-                    .map(|p| {
-                        let next = order.get(p.next);
-                        let ty = || w.simple_id(p.ty.expect("typed"));
-                        match p.term {
-                            Terminal::AT(id) => {
-                                Prod::At { name: name_of(id), ty: ty(), next }
-                            }
-                            Terminal::AtUri(u) => Prod::AtUri {
-                                uri: entries.uris()[u as usize].into(),
-                                next,
-                            },
-                            Terminal::AtAny => Prod::AtAny { next },
-                            Terminal::SE(_) => Prod::Se {
-                                element: ElementId(
-                                    w.elements.get(p.elem.expect("element").0),
-                                ),
-                                next,
-                            },
-                            Terminal::SeUri(u) => Prod::SeUri {
-                                uri: entries.uris()[u as usize].into(),
-                                next,
-                            },
-                            Terminal::SeAny => Prod::SeAny { next },
-                            Terminal::CH => Prod::Ch { ty: ty(), next },
-                            _ => Prod::EE,
-                        }
-                    })
-                    .collect();
-                states.push(prods);
-            }
+            let states = order_states(&td.states, entries, &w);
             let mut casts: Vec<u32> = td
                 .casts
                 .iter()
@@ -219,4 +127,62 @@ impl Model {
         }
         b.build()
     }
+}
+
+/// The string table entries beyond the ones every schema-informed
+/// stream has.
+fn added_strings(
+    entries: &InitialEntries,
+) -> Result<Vec<(String, Vec<String>)>> {
+    let fixed = InitialEntries::schema().build()?;
+    let mut out = Vec::new();
+    for (u, uri) in entries.uris().iter().enumerate() {
+        let known = fixed.uris().iter().position(|x| x == uri);
+        let locals: Vec<String> = entries
+            .locals(u as u32)
+            .iter()
+            .filter(|l| {
+                known.is_none_or(|k| !fixed.locals(k as u32).contains(l))
+            })
+            .map(|l| l.to_string())
+            .collect();
+        if known.is_none() || !locals.is_empty() {
+            out.push((uri.to_string(), locals));
+        }
+    }
+    Ok(out)
+}
+
+/// A type's states in canonical order, as the builder takes them.
+fn order_states(
+    states: &[Vec<IProd>],
+    entries: &InitialEntries,
+    w: &Walk,
+) -> Vec<Vec<Prod>> {
+    let order = state_order(states);
+    let uri = |u: u32| Box::from(entries.uris()[u as usize]);
+    let prod = |p: &IProd| {
+        let next = order.get(p.next);
+        let ty = || w.simple_id(p.ty.expect("typed"));
+        match p.term {
+            Terminal::AT(id) => {
+                let local = entries.locals(id.uri)[id.local as usize];
+                let name =
+                    OwnedName::new(entries.uris()[id.uri as usize], local);
+                Prod::At { name, ty: ty(), next }
+            }
+            Terminal::AtUri(u) => Prod::AtUri { uri: uri(u), next },
+            Terminal::AtAny => Prod::AtAny { next },
+            Terminal::SE(_) => {
+                let e = p.elem.expect("element").0;
+                Prod::Se { element: ElementId(w.elements.get(e)), next }
+            }
+            Terminal::SeUri(u) => Prod::SeUri { uri: uri(u), next },
+            Terminal::SeAny => Prod::SeAny { next },
+            Terminal::CH => Prod::Ch { ty: ty(), next },
+            _ => Prod::EE,
+        }
+    };
+    let in_order = order.order.iter().map(|&st| &states[st]);
+    in_order.map(|st| st.iter().map(prod).collect()).collect()
 }

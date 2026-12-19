@@ -15,6 +15,19 @@ use super::*;
 /// A node of a [`Document`]: a slot number and a generation, so an id
 /// kept after its node is freed is recognized instead of reaching
 /// another node.
+///
+/// ```
+/// use exi::dom::Document;
+/// # use exi::strings::{GlobalConfig, GlobalStrings};
+/// # let strings = GlobalStrings::new(GlobalConfig::new())?;
+/// let mut doc = Document::new(&strings);
+/// let old = doc.new_text("a");
+/// doc.remove(old);
+/// let new = doc.new_text("b");
+/// assert!(!doc.contains(old) && doc.contains(new));
+/// assert_ne!(old, new);
+/// # Ok::<(), exi::Error>(())
+/// ```
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NodeId {
     pub(super) index: u32,
@@ -23,6 +36,17 @@ pub struct NodeId {
 
 /// What a node is. The C `type` field holds libxml2's numbers for these
 /// ([`raw`]).
+///
+/// ```
+/// use exi::dom::{Document, NodeKind};
+/// # use exi::strings::{GlobalConfig, GlobalStrings};
+/// # let strings = GlobalStrings::new(GlobalConfig::new())?;
+/// let mut doc = Document::new(&strings);
+/// let note = doc.new_comment("note");
+/// assert_eq!(doc.kind(note), NodeKind::Comment);
+/// assert_eq!(doc.kind(doc.document_node()), NodeKind::Document);
+/// # Ok::<(), exi::Error>(())
+/// ```
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum NodeKind {
     Document,
@@ -51,6 +75,17 @@ impl NodeKind {
 }
 
 /// Children or attributes, in order.
+///
+/// ```
+/// use exi::dom::Document;
+/// # use exi::strings::{GlobalConfig, GlobalStrings};
+/// # let strings = GlobalStrings::new(GlobalConfig::new())?;
+/// let mut doc = Document::new(&strings);
+/// let list = doc.new_element("list")?;
+/// let items = [doc.new_child(list, "a", None)?, doc.new_child(list, "b", None)?];
+/// assert!(doc.children(list).eq(items));
+/// # Ok::<(), exi::Error>(())
+/// ```
 pub struct Children<'d, 'g> {
     pub(super) doc: &'d Document<'g>,
     pub(super) next: Option<NodeId>,

@@ -199,21 +199,31 @@ pub(crate) struct NsBox<'g> {
     pub prefix: Option<Held<'g, Prefix>>,
 }
 
+/// Where a node keeps its slot number.
+///
+/// # Safety
+///
+/// `p` is a live node of a document, not the document itself.
+unsafe fn slot_field(p: *mut RawCommon) -> *mut u32 {
+    // SAFETY: each box is repr(C) with its public C struct first.
+    unsafe {
+        match (*p).r#type {
+            EXI_ELEMENT_NODE => &raw mut (*(p as *mut ElemBox)).slot,
+            EXI_ATTRIBUTE_NODE => &raw mut (*(p as *mut AttrBox)).slot,
+            EXI_DTD_NODE => &raw mut (*(p as *mut DtdBox)).slot,
+            _ => &raw mut (*(p as *mut NodeBox)).x.slot,
+        }
+    }
+}
+
 /// The slot number of any non-document node.
 ///
 /// # Safety
 ///
 /// `p` is a live node of a document, not the document itself.
 pub(crate) unsafe fn node_slot(p: *mut RawCommon) -> u32 {
-    // SAFETY: each box is repr(C) with its public C struct first.
-    unsafe {
-        match (*p).r#type {
-            EXI_ELEMENT_NODE => (*(p as *const ElemBox)).slot,
-            EXI_ATTRIBUTE_NODE => (*(p as *const AttrBox)).slot,
-            EXI_DTD_NODE => (*(p as *const DtdBox)).slot,
-            _ => (*(p as *const NodeBox)).x.slot,
-        }
-    }
+    // SAFETY: the caller's contract.
+    unsafe { *slot_field(p) }
 }
 
 /// Sets the slot number of any non-document node.
@@ -222,13 +232,23 @@ pub(crate) unsafe fn node_slot(p: *mut RawCommon) -> u32 {
 ///
 /// As [`node_slot`], with exclusive access to the node.
 pub(crate) unsafe fn set_node_slot(p: *mut RawCommon, slot: u32) {
+    // SAFETY: the caller's contract.
+    unsafe { *slot_field(p) = slot }
+}
+
+/// Where an element or attribute keeps its wanted prefix id; null for
+/// other nodes.
+///
+/// # Safety
+///
+/// `p` is a live node.
+unsafe fn want_field(p: *mut RawCommon) -> *mut u32 {
     // SAFETY: each box is repr(C) with its public C struct first.
     unsafe {
         match (*p).r#type {
-            EXI_ELEMENT_NODE => (*(p as *mut ElemBox)).slot = slot,
-            EXI_ATTRIBUTE_NODE => (*(p as *mut AttrBox)).slot = slot,
-            EXI_DTD_NODE => (*(p as *mut DtdBox)).slot = slot,
-            _ => (*(p as *mut NodeBox)).x.slot = slot,
+            EXI_ELEMENT_NODE => &raw mut (*(p as *mut ElemBox)).want_prefix,
+            EXI_ATTRIBUTE_NODE => &raw mut (*(p as *mut AttrBox)).want_prefix,
+            _ => ptr::null_mut(),
         }
     }
 }
@@ -237,16 +257,10 @@ pub(crate) unsafe fn set_node_slot(p: *mut RawCommon, slot: u32) {
 ///
 /// # Safety
 ///
-/// `p` is a live element or attribute node.
+/// `p` is a live node.
 pub(crate) unsafe fn want_prefix_id(p: *mut RawCommon) -> u32 {
-    // SAFETY: the caller's contract.
-    unsafe {
-        match (*p).r#type {
-            EXI_ELEMENT_NODE => (*(p as *const ElemBox)).want_prefix,
-            EXI_ATTRIBUTE_NODE => (*(p as *const AttrBox)).want_prefix,
-            _ => NO_ID,
-        }
-    }
+    // SAFETY: the caller's contract; null is not read.
+    unsafe { want_field(p).as_ref().copied().unwrap_or(NO_ID) }
 }
 
 /// Sets the wanted prefix id of an element or attribute (`NO_ID` for
@@ -254,15 +268,11 @@ pub(crate) unsafe fn want_prefix_id(p: *mut RawCommon) -> u32 {
 ///
 /// # Safety
 ///
-/// `p` is a live element or attribute node, exclusively borrowed.
+/// `p` is a live node, exclusively borrowed.
 pub(crate) unsafe fn set_want_prefix_id(p: *mut RawCommon, id: u32) {
-    // SAFETY: the caller's contract.
-    unsafe {
-        match (*p).r#type {
-            EXI_ELEMENT_NODE => (*(p as *mut ElemBox)).want_prefix = id,
-            EXI_ATTRIBUTE_NODE => (*(p as *mut AttrBox)).want_prefix = id,
-            _ => {}
-        }
+    // SAFETY: the caller's contract; null is not written.
+    if let Some(want) = unsafe { want_field(p).as_mut() } {
+        *want = id;
     }
 }
 

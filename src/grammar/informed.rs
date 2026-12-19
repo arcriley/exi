@@ -115,16 +115,51 @@ pub(super) fn schema_err(detail: &'static str) -> Error {
 }
 
 /// Index of a simple type in its grammar set.
+///
+/// ```
+/// use exi::grammar::{GrammarSet, informed::{Representation, SimpleTypeId}};
+/// let mut b = GrammarSet::builder();
+/// assert_eq!(b.simple_type(None, Representation::Decimal), SimpleTypeId::first());
+/// ```
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SimpleTypeId(pub(crate) u32);
 /// Index of a type (and its grammar) in its grammar set.
+///
+/// ```
+/// use exi::grammar::GrammarSet;
+/// let mut b = GrammarSet::builder();
+/// let (first, second) = (b.empty_type(None), b.empty_type(None));
+/// assert!(first < second);
+/// ```
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TypeId(pub(crate) u32);
 /// Index of an element declaration in its grammar set.
+///
+/// ```
+/// use exi::{OwnedName, grammar::{GrammarSet, informed::ElementId}};
+/// let mut b = GrammarSet::builder();
+/// let empty = b.empty_type(None);
+/// let br: ElementId = b.element(OwnedName::new("", "br"), empty, false);
+/// b.global(br);
+/// assert_eq!(b.build()?.stats().element_declarations, 1);
+/// # Ok::<(), exi::Error>(())
+/// ```
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ElementId(pub(crate) u32);
 
 /// How an Integer type is coded.
+///
+/// ```
+/// use exi::grammar::{GrammarSet, informed::{IntegerRep, Representation}};
+/// let build = |max| {
+///     let mut b = GrammarSet::builder();
+///     let rep = IntegerRep::Bounded { min: 0, max };
+///     b.simple_type(None, Representation::Integer(rep));
+///     b.build()
+/// };
+/// assert!(build(4095).is_ok());
+/// assert!(build(4096).is_err());                  // too many values: use Unsigned
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum IntegerRep {
     /// Sign and magnitude.
@@ -137,6 +172,16 @@ pub enum IntegerRep {
 
 /// How a simple type's values are coded (see
 /// [`crate::coding::datatypes`]).
+///
+/// ```
+/// use exi::grammar::{GrammarSet, informed::Representation};
+/// let mut b = GrammarSet::builder();
+/// let base = b.simple_type(None, Representation::String { charset: None });
+/// let values = ["red", "green"].map(Into::into);
+/// b.simple_type(None, Representation::Enumeration { values: values.into(), base });
+/// assert_eq!(b.build()?.stats().simple_types, 2);
+/// # Ok::<(), exi::Error>(())
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Representation {
     /// `charset`: a restricted character set, sorted, 1 to 255 members.
@@ -164,6 +209,17 @@ pub enum Representation {
 
 /// A production of a schema-informed state. `next` is a state number in
 /// the same type grammar.
+///
+/// ```
+/// use exi::grammar::{GrammarSet, informed::{Prod, Representation}};
+/// let mut b = GrammarSet::builder();
+/// let ty = b.simple_type(None, Representation::Decimal);
+/// // State 0 takes the value and leads to state 1, which ends the element.
+/// b.complex_type(None, vec![vec![Prod::Ch { ty, next: 1 }], vec![Prod::EE]]);
+/// let stats = b.build()?.stats();
+/// assert_eq!((stats.states, stats.productions), (2, 2));
+/// # Ok::<(), exi::Error>(())
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Prod {
     At { name: OwnedName, ty: SimpleTypeId, next: u32 },

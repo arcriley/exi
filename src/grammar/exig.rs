@@ -104,20 +104,34 @@ use crate::{
 };
 
 use doc::{
-    AttrUse, DContent, DProd, DType, Doc, Names, bases, builtins, descendants,
-    global_order,
+    AttrUse, DContent, DProd, DType, Doc, Names, PLAIN, bases, builtins,
+    descendants, global_order,
 };
 pub(crate) use model::{Model, TypeModel};
 use read::read_doc;
 use rust::rust_of;
 use shape::{Shape, expand, shape};
-use walk::{Numbered, Walk, state_order};
+use walk::{Walk, state_order};
 use write::write_doc;
 
 /// The EXIG namespace (a placeholder until one is assigned).
+///
+/// ```
+/// use exi::grammar::exig::{EXIG_NS, EXIG_SCHEMA};
+/// assert!(EXIG_SCHEMA.contains(&format!("targetNamespace=\"{EXIG_NS}\"")));
+/// ```
 pub const EXIG_NS: &str = "urn:exig:draft-1";
 
 /// The EXIG schema, `schemas/exig-1.xsd`.
+///
+/// ```
+/// # #[cfg(feature = "xsd")] {
+/// use exi::grammar::{GrammarSet, exig::{EXIG_SCHEMA, exig_grammars}};
+/// let compiled = GrammarSet::from_xsd(EXIG_SCHEMA.as_bytes())?;
+/// assert_eq!(compiled.digest()?, exig_grammars()?.digest()?);
+/// # }
+/// # Ok::<(), exi::Error>(())
+/// ```
 pub const EXIG_SCHEMA: &str = include_str!("../../schemas/exig-1.xsd");
 
 /// The XML Schema namespace: its types are the built-in ones.

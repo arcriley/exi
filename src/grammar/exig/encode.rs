@@ -91,20 +91,7 @@ impl Doc {
             .iter()
             .map(|s| numbers(&d.pool, s))
             .collect::<Result<_>>()?;
-        // The shared set: the uses the most types have, when that pays.
-        let mut count = alloc::vec![0usize; d.pool.len()];
-        for l in &lists {
-            for &u in l {
-                count[u as usize] += 1;
-            }
-        }
-        let top = count.iter().copied().max().unwrap_or(0);
-        let shared: Vec<u32> = (0..count.len() as u32)
-            .filter(|&u| count[u as usize] == top)
-            .collect();
-        if top >= 3 && shared.len() >= 2 {
-            d.shared = Some(shared);
-        }
+        d.shared = shared_set(&lists, d.pool.len());
 
         for (i, (s, l)) in shapes.iter().zip(&lists).enumerate() {
             let t = &m.types[t0 + i];
@@ -230,4 +217,16 @@ impl Doc {
         }
         Ok(DContent::States(out))
     }
+}
+
+/// The shared set: the uses the most types have, when that pays.
+fn shared_set(lists: &[Vec<u32>], uses: usize) -> Option<Vec<u32>> {
+    let mut count = alloc::vec![0usize; uses];
+    for &u in lists.iter().flatten() {
+        count[u as usize] += 1;
+    }
+    let top = count.iter().copied().max()?;
+    let shared: Vec<u32> =
+        (0..uses as u32).filter(|&u| count[u as usize] == top).collect();
+    (top >= 3 && shared.len() >= 2).then_some(shared)
 }

@@ -57,6 +57,19 @@ pub const EXI_DTD_NODE: c_int = 14;
 pub const EXI_NAMESPACE_DECL: c_int = 18;
 
 /// The fields every tree struct starts with.
+///
+/// ```
+/// use exi::dom::{Document, raw::*};
+/// # use exi::strings::{GlobalConfig, GlobalStrings};
+/// # let strings = GlobalStrings::new(GlobalConfig::new())?;
+/// let mut doc = Document::new(&strings);
+/// let pi = doc.new_pi("target", "data");
+/// // SAFETY: the node is live and the document is borrowed.
+/// let node = unsafe { &*doc.raw(pi) };
+/// assert_eq!((node.r#type, node.parent.is_null()), (EXI_PI_NODE, true));
+/// assert_eq!(node.doc.cast_const(), doc.as_raw());
+/// # Ok::<(), exi::Error>(())
+/// ```
 #[repr(C)]
 #[derive(Debug)]
 pub struct RawCommon {
@@ -73,6 +86,27 @@ pub struct RawCommon {
 
 /// `exiNode` (libxml2 `xmlNode`): elements, text, comments, PIs, entity
 /// references.
+///
+/// ```
+/// use exi::dom::{Document, raw::*};
+/// # use exi::strings::{GlobalConfig, GlobalStrings};
+/// # let strings = GlobalStrings::new(GlobalConfig::new())?;
+/// let mut doc = Document::new(&strings);
+/// let list = doc.new_element("list")?;
+/// doc.new_child(list, "a", None)?;
+/// doc.new_child(list, "b", None)?;
+/// // The walk libxml2 programs write. SAFETY: the document is borrowed.
+/// let mut names = Vec::new();
+/// unsafe {
+///     let mut cur = (*doc.raw(list)).children;
+///     while !cur.is_null() {
+///         names.push(std::ffi::CStr::from_ptr((*cur).name.cast()).to_str().unwrap());
+///         cur = (*cur).next;
+///     }
+/// }
+/// assert_eq!(names, ["a", "b"]);
+/// # Ok::<(), exi::Error>(())
+/// ```
 #[repr(C)]
 #[derive(Debug)]
 pub struct RawNode {
@@ -108,6 +142,22 @@ pub struct RawNode {
 
 /// `exiAttr` (libxml2 `xmlAttr`). The value is the text node(s) in
 /// `children`.
+///
+/// ```
+/// use exi::dom::{Document, raw::*};
+/// # use exi::strings::{GlobalConfig, GlobalStrings};
+/// # let strings = GlobalStrings::new(GlobalConfig::new())?;
+/// let mut doc = Document::new(&strings);
+/// let a = doc.new_element("a")?;
+/// doc.set_attribute(a, "href", "/")?;
+/// // SAFETY: the document is borrowed; an attribute's value is its text child.
+/// let value = unsafe {
+///     let attr = (*doc.raw(a).cast::<RawNode>()).properties;
+///     std::ffi::CStr::from_ptr((*(*attr).children).content.cast())
+/// };
+/// assert_eq!(value, c"/");
+/// # Ok::<(), exi::Error>(())
+/// ```
 #[repr(C)]
 #[derive(Debug)]
 pub struct RawAttr {
@@ -129,6 +179,23 @@ pub struct RawAttr {
 }
 
 /// `exiNs` (libxml2 `xmlNs`): one namespace declaration.
+///
+/// ```
+/// use exi::dom::{Document, raw::*};
+/// # use exi::strings::{GlobalConfig, GlobalStrings};
+/// # let strings = GlobalStrings::new(GlobalConfig::new())?;
+/// let mut doc = Document::new(&strings);
+/// let a = doc.new_element(("urn:a", "a"))?;
+/// doc.set_root(a)?;                              // declares what it needs
+/// // SAFETY: the document is borrowed.
+/// let uri = unsafe {
+///     let ns = (*doc.raw(a).cast::<RawNode>()).ns;
+///     assert!((*ns).prefix.is_null());            // the default namespace
+///     std::ffi::CStr::from_ptr((*ns).href.cast())
+/// };
+/// assert_eq!(uri, c"urn:a");
+/// # Ok::<(), exi::Error>(())
+/// ```
 #[repr(C)]
 #[derive(Debug)]
 pub struct RawNs {
@@ -146,6 +213,21 @@ pub struct RawNs {
 /// `exiDtd` (libxml2 `xmlDtd`): the document type declaration.
 /// Declarations inside it are not parsed; `exiDtdInternalSubset` gives
 /// the text.
+///
+/// ```
+/// use exi::{Doctype, dom::{Document, raw::RawDtd}};
+/// # use exi::strings::{GlobalConfig, GlobalStrings};
+/// # let strings = GlobalStrings::new(GlobalConfig::new())?;
+/// let mut doc = Document::new(&strings);
+/// let dt = Doctype { name: "html", public_id: "", system_id: "", text: "" };
+/// let dtd = doc.set_doctype(dt);
+/// // SAFETY: the document is borrowed.
+/// let name = unsafe {
+///     std::ffi::CStr::from_ptr((*doc.raw(dtd).cast::<RawDtd>()).name.cast())
+/// };
+/// assert_eq!(name, c"html");
+/// # Ok::<(), exi::Error>(())
+/// ```
 #[repr(C)]
 #[derive(Debug)]
 pub struct RawDtd {
@@ -168,6 +250,18 @@ pub struct RawDtd {
 }
 
 /// `exiDoc` (libxml2 `xmlDoc`).
+///
+/// ```
+/// use exi::dom::{Document, raw::*};
+/// # use exi::strings::{GlobalConfig, GlobalStrings};
+/// # let strings = GlobalStrings::new(GlobalConfig::new())?;
+/// let doc = Document::new(&strings);
+/// // SAFETY: the document is borrowed.
+/// let raw = unsafe { &*doc.as_raw() };
+/// assert_eq!(raw.r#type, EXI_DOCUMENT_NODE);
+/// assert!(raw.children.is_null());
+/// # Ok::<(), exi::Error>(())
+/// ```
 #[repr(C)]
 #[derive(Debug)]
 pub struct RawDoc {
@@ -215,26 +309,17 @@ pub(crate) trait Linked {
     unsafe fn next(p: *mut Self) -> *mut Self;
 }
 
-impl Linked for RawNode {
-    unsafe fn next(p: *mut Self) -> *mut Self {
-        // SAFETY: the caller's contract.
-        unsafe { (*p).next }
-    }
+macro_rules! linked {
+    ($($t:ty),*) => {$(
+        impl Linked for $t {
+            unsafe fn next(p: *mut Self) -> *mut Self {
+                // SAFETY: the caller's contract.
+                unsafe { (*p).next }
+            }
+        }
+    )*};
 }
-
-impl Linked for RawAttr {
-    unsafe fn next(p: *mut Self) -> *mut Self {
-        // SAFETY: the caller's contract.
-        unsafe { (*p).next }
-    }
-}
-
-impl Linked for RawNs {
-    unsafe fn next(p: *mut Self) -> *mut Self {
-        // SAFETY: the caller's contract.
-        unsafe { (*p).next }
-    }
-}
+linked!(RawNode, RawAttr, RawNs);
 
 /// `first` and everything linked after it; nothing when it is null.
 /// The link is read before an item is returned, so the item may be
@@ -278,7 +363,20 @@ pub(crate) unsafe fn ns_field(p: *mut RawCommon) -> *mut *mut RawNs {
     }
 }
 
+/// A C struct with every pointer NULL and every number 0.
+///
+/// # Safety
+///
+/// All-zero bytes are a valid `T`: pointers and integers only.
+const unsafe fn zeroed<T>() -> T {
+    // SAFETY: the caller's contract.
+    unsafe { core::mem::MaybeUninit::zeroed().assume_init() }
+}
+
 impl RawNode {
+    // SAFETY: pointers and integers only, as in the structs below.
+    const ZERO: RawNode = unsafe { zeroed() };
+
     /// A node of `kind` with no links. Text and comments have their
     /// fixed names.
     pub(crate) fn blank(kind: c_int, doc: *mut RawDoc) -> RawNode {
@@ -287,101 +385,45 @@ impl RawNode {
             EXI_COMMENT_NODE => COMMENT_NAME.as_ptr(),
             _ => ptr::null(),
         };
-        RawNode {
-            _private: ptr::null_mut(),
-            r#type: kind,
-            name,
-            children: ptr::null_mut(),
-            last: ptr::null_mut(),
-            parent: ptr::null_mut(),
-            next: ptr::null_mut(),
-            prev: ptr::null_mut(),
-            doc,
-            ns: ptr::null_mut(),
-            content: ptr::null_mut(),
-            properties: ptr::null_mut(),
-            nsDef: ptr::null_mut(),
-            psvi: ptr::null_mut(),
-            line: 0,
-            extra: 0,
-            uriId: NO_ID,
-            localId: NO_ID,
-        }
+        let (uriId, localId) = (NO_ID, NO_ID);
+        RawNode { r#type: kind, name, doc, uriId, localId, ..Self::ZERO }
     }
 }
 
 impl RawAttr {
+    const ZERO: RawAttr = unsafe { zeroed() };
+
     pub(crate) fn blank(doc: *mut RawDoc) -> RawAttr {
+        let (uriId, localId) = (NO_ID, NO_ID);
         RawAttr {
-            _private: ptr::null_mut(),
             r#type: EXI_ATTRIBUTE_NODE,
-            name: ptr::null(),
-            children: ptr::null_mut(),
-            last: ptr::null_mut(),
-            parent: ptr::null_mut(),
-            next: ptr::null_mut(),
-            prev: ptr::null_mut(),
             doc,
-            ns: ptr::null_mut(),
-            atype: 0,
-            psvi: ptr::null_mut(),
-            id: ptr::null_mut(),
-            uriId: NO_ID,
-            localId: NO_ID,
+            uriId,
+            localId,
+            ..Self::ZERO
         }
     }
 }
 
 impl RawDtd {
+    const ZERO: RawDtd = unsafe { zeroed() };
+
     pub(crate) fn blank(doc: *mut RawDoc) -> RawDtd {
-        RawDtd {
-            _private: ptr::null_mut(),
-            r#type: EXI_DTD_NODE,
-            name: ptr::null(),
-            children: ptr::null_mut(),
-            last: ptr::null_mut(),
-            parent: ptr::null_mut(),
-            next: ptr::null_mut(),
-            prev: ptr::null_mut(),
-            doc,
-            notations: ptr::null_mut(),
-            elements: ptr::null_mut(),
-            attributes: ptr::null_mut(),
-            entities: ptr::null_mut(),
-            ExternalID: ptr::null(),
-            SystemID: ptr::null(),
-            pentities: ptr::null_mut(),
-        }
+        RawDtd { r#type: EXI_DTD_NODE, doc, ..Self::ZERO }
     }
 }
 
 impl RawDoc {
+    const ZERO: RawDoc = unsafe { zeroed() };
+
     pub(crate) fn blank() -> RawDoc {
         RawDoc {
-            _private: ptr::null_mut(),
             r#type: EXI_DOCUMENT_NODE,
-            name: ptr::null_mut(),
-            children: ptr::null_mut(),
-            last: ptr::null_mut(),
-            parent: ptr::null_mut(),
-            next: ptr::null_mut(),
-            prev: ptr::null_mut(),
-            doc: ptr::null_mut(),
-            compression: 0,
             standalone: -1,
-            intSubset: ptr::null_mut(),
-            extSubset: ptr::null_mut(),
-            oldNs: ptr::null_mut(),
             version: VERSION.as_ptr(),
             encoding: UTF8.as_ptr(),
-            ids: ptr::null_mut(),
-            refs: ptr::null_mut(),
-            URL: ptr::null(),
             charset: 1,
-            dict: ptr::null_mut(),
-            psvi: ptr::null_mut(),
-            parseFlags: 0,
-            properties: 0,
+            ..Self::ZERO
         }
     }
 }
@@ -407,19 +449,10 @@ const _: () = {
     use core::mem::offset_of;
     macro_rules! same {
         ($t:ty) => {
-            assert!(
-                offset_of!($t, _private) == offset_of!(RawCommon, _private)
-            );
-            assert!(offset_of!($t, r#type) == offset_of!(RawCommon, r#type));
-            assert!(offset_of!($t, name) == offset_of!(RawCommon, name));
-            assert!(
-                offset_of!($t, children) == offset_of!(RawCommon, children)
-            );
-            assert!(offset_of!($t, last) == offset_of!(RawCommon, last));
-            assert!(offset_of!($t, parent) == offset_of!(RawCommon, parent));
-            assert!(offset_of!($t, next) == offset_of!(RawCommon, next));
-            assert!(offset_of!($t, prev) == offset_of!(RawCommon, prev));
-            assert!(offset_of!($t, doc) == offset_of!(RawCommon, doc));
+            same!($t: _private r#type name children last parent next prev doc)
+        };
+        ($t:ty: $($field:ident)*) => {
+            $(assert!(offset_of!($t, $field) == offset_of!(RawCommon, $field));)*
         };
     }
     same!(RawNode);

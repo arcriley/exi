@@ -13,30 +13,14 @@
 use super::*;
 
 fn rep_name(r: &Representation) -> &'static str {
-    use DateTimeKind::*;
     match r {
         Representation::String { .. } => "string",
-        Representation::Boolean { pattern: false } => "boolean",
-        Representation::Boolean { pattern: true } => "booleanPattern",
-        Representation::Integer(IntegerRep::Signed) => "integer",
-        Representation::Integer(IntegerRep::Unsigned) => "unsignedInteger",
         Representation::Integer(IntegerRep::Bounded { .. }) => {
             "boundedInteger"
         }
-        Representation::Decimal => "decimal",
-        Representation::Float => "float",
-        Representation::Binary(BinaryKind::Hex) => "hexBinary",
-        Representation::Binary(BinaryKind::Base64) => "base64Binary",
-        Representation::DateTime(GYear) => "gYear",
-        Representation::DateTime(GYearMonth) => "gYearMonth",
-        Representation::DateTime(Date) => "date",
-        Representation::DateTime(DateTime) => "dateTime",
-        Representation::DateTime(GMonth) => "gMonth",
-        Representation::DateTime(GMonthDay) => "gMonthDay",
-        Representation::DateTime(GDay) => "gDay",
-        Representation::DateTime(Time) => "time",
         Representation::List(_) => "list",
         Representation::Enumeration { .. } => "enumeration",
+        r => PLAIN.iter().find(|(_, p)| p == r).expect("listed").0,
     }
 }
 
@@ -168,53 +152,44 @@ pub(super) fn write_doc(g: &GrammarSet, d: &Doc) -> Result<Vec<u8>> {
                 for st in ss {
                     el(&mut w, "state")?;
                     for p in st {
-                        match p {
-                            DProd::Se { element, next } => ints(
-                                &mut w,
+                        let (local, attrs): (_, &[_]) = match *p {
+                            DProd::Se { element, next } => (
                                 "se",
-                                &[
-                                    ("element", Some(*element)),
-                                    ("next", *next),
-                                ],
-                            )?,
-                            DProd::SeSet { set, next } => ints(
-                                &mut w,
+                                &[("element", Some(element)), ("next", next)],
+                            ),
+                            DProd::SeSet { set, next } => (
                                 "seSet",
-                                &[("next", *next), ("set", Some(*set))],
-                            )?,
-                            DProd::SeUri { uri, next } => ints(
-                                &mut w,
+                                &[("next", next), ("set", Some(set))],
+                            ),
+                            DProd::SeUri { uri, next } => (
                                 "seUri",
-                                &[("next", *next), ("uri", Some(*uri))],
-                            )?,
+                                &[("next", next), ("uri", Some(uri))],
+                            ),
                             DProd::SeAny { next } => {
-                                ints(&mut w, "seAny", &[("next", *next)])?
+                                ("seAny", &[("next", next)])
                             }
-                            DProd::EE => ints(&mut w, "ee", &[])?,
-                            DProd::Ch { ty, next } => ints(
-                                &mut w,
-                                "ch",
-                                &[("next", *next), ("type", Some(*ty))],
-                            )?,
-                            DProd::At { uri, local, ty, next } => ints(
-                                &mut w,
+                            DProd::EE => ("ee", &[]),
+                            DProd::Ch { ty, next } => {
+                                ("ch", &[("next", next), ("type", Some(ty))])
+                            }
+                            DProd::At { uri, local, ty, next } => (
                                 "at",
                                 &[
-                                    ("local", Some(*local)),
-                                    ("next", *next),
-                                    ("type", Some(*ty)),
-                                    ("uri", Some(*uri)),
+                                    ("local", Some(local)),
+                                    ("next", next),
+                                    ("type", Some(ty)),
+                                    ("uri", Some(uri)),
                                 ],
-                            )?,
-                            DProd::AtUri { uri, next } => ints(
-                                &mut w,
+                            ),
+                            DProd::AtUri { uri, next } => (
                                 "atUri",
-                                &[("next", *next), ("uri", Some(*uri))],
-                            )?,
+                                &[("next", next), ("uri", Some(uri))],
+                            ),
                             DProd::AtAny { next } => {
-                                ints(&mut w, "atAny", &[("next", *next)])?
+                                ("atAny", &[("next", next)])
                             }
-                        }
+                        };
+                        ints(&mut w, local, attrs)?;
                     }
                     w.end_element()?;
                 }

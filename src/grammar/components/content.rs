@@ -8,8 +8,8 @@
 // are welcome only if this notice remains unchanged clearly
 // communicating that changes are made under these same conditions.
 //
-//! Content models as states: Glushkov's construction, then subsets.
-//! (EXI §8.5.4.1)
+//! Content models as states: Glushkov's construction, then subsets
+//! (EXI §8.5.4.1).
 
 use super::*;
 

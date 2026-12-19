@@ -68,6 +68,48 @@ pub(super) struct Walk {
 }
 
 impl Walk {
+    /// Everything in the set in canonical order, and its global
+    /// elements in theirs.
+    pub(super) fn of(s: &Schema) -> (Walk, Vec<ElementId>) {
+        let mut w = Walk {
+            types: Numbered::new(s.types.len()),
+            elements: Numbered::new(s.elements.len()),
+            simple: Numbered::new(s.simple.len()),
+            walked: alloc::vec![false; s.types.len()],
+        };
+        // Named types first: the XML Schema built-in types by local
+        // name, then the others by URI then local name.
+        let mut named: Vec<(&OwnedName, usize)> = s
+            .types
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| Some((t.name.as_ref()?, i)))
+            .collect();
+        named.sort_by_key(|(n, _)| (&*n.uri != XS, &*n.uri, &*n.local));
+        for &(_, t) in &named {
+            w.types.add(t);
+        }
+        // Then a depth-first walk from the built-in types (so their
+        // simple types come first too), the globals, then the other
+        // named types.
+        for &(_, t) in named.iter().filter(|(n, _)| &*n.uri == XS) {
+            w.ty(s, t);
+        }
+        let mut globals: Vec<ElementId> = s.globals.clone();
+        globals.sort_by_key(|g| local_first(&s.elem(*g).name));
+        for g in &globals {
+            w.element(s, g.0 as usize);
+        }
+        for &(_, t) in &named {
+            w.ty(s, t);
+        }
+        // Elements no walk reaches still name FragmentContent entries.
+        for e in 0..s.elements.len() {
+            w.element(s, e);
+        }
+        (w, globals)
+    }
+
     pub(super) fn element(&mut self, s: &Schema, e: usize) {
         if self.elements.add(e) {
             self.ty(s, s.elements[e].ty.0 as usize);

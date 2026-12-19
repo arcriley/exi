@@ -37,6 +37,10 @@ impl Node {
     fn kid(&self, k: &str) -> Option<&Node> {
         self.kids.iter().find(|n| n.name == k)
     }
+    /// `f` of every child.
+    fn each<T>(&self, f: impl Fn(&Node) -> Result<T>) -> Result<Vec<T>> {
+        self.kids.iter().map(f).collect()
+    }
     pub(super) fn numbers(&self) -> Result<Vec<u32>> {
         match &self.text {
             None => Ok(Vec::new()),
@@ -143,67 +147,53 @@ fn doc_of(root: &Node) -> Result<Doc> {
         all_global: root.flag("allGlobal"),
         ..Doc::default()
     };
+    // The schema allows each list once, and any number of `global`.
     for k in &root.kids {
         match k.name.as_str() {
-            "strings" => {
-                for u in &k.kids {
-                    let uri = text(u.get("value").ok_or_else(|| {
-                        schema_err("a URI without a value")
-                    })?)?;
-                    let locals =
-                        u.kids.iter().map(node_text).collect::<Result<_>>()?;
-                    d.strings.push((uri, locals));
-                }
-            }
-            "simpleTypes" => {
-                for s in &k.kids {
-                    d.simple.push(simple_of(s)?);
-                }
-            }
-            "elementSets" => {
-                for s in &k.kids {
-                    d.sets.push(s.numbers()?);
-                }
-            }
+            "strings" => d.strings = k.each(uri_of)?,
+            "simpleTypes" => d.simple = k.each(simple_of)?,
+            "elementSets" => d.sets = k.each(Node::numbers)?,
             "attributes" => {
-                for a in &k.kids {
-                    d.pool.push(AttrUse {
+                d.pool = k.each(|a| {
+                    Ok(AttrUse {
                         uri: a.uint("uri")?,
                         local: a.uint("local")?,
                         ty: a.uint("type")?,
                         required: a.flag("required"),
-                    });
-                }
+                    })
+                })?
             }
             "attributeSet" => d.shared = Some(k.numbers()?),
-            "types" => {
-                for t in &k.kids {
-                    d.types.push(type_of(t)?);
-                }
-            }
+            "types" => d.types = k.each(type_of)?,
             "elements" => {
-                for e in &k.kids {
-                    d.elements.push((
+                d.elements = k.each(|e| {
+                    Ok((
                         e.uint("uri")?,
                         e.uint("local")?,
                         e.uint("type")?,
                         e.flag("nillable"),
-                    ));
-                }
+                    ))
+                })?
             }
-            "global" => d.globals.push(uint(
-                k.text
-                    .as_ref()
-                    .ok_or_else(|| schema_err("an empty global"))?,
-            )?),
+            "global" => {
+                let n = k.text.as_ref();
+                let n = n.ok_or_else(|| schema_err("an empty global"))?;
+                d.globals.push(uint(n)?)
+            }
             _ => {}
         }
     }
     Ok(d)
 }
 
+/// A URI of the string table and its local names.
+fn uri_of(u: &Node) -> Result<(String, Vec<String>)> {
+    let uri = u.get("value");
+    let uri = uri.ok_or_else(|| schema_err("a URI without a value"))?;
+    Ok((text(uri)?, u.each(node_text)?))
+}
+
 fn simple_of(s: &Node) -> Result<Representation> {
-    use DateTimeKind::*;
     let bad = || {
         schema_err("a simple type whose facets do not fit its representation")
     };
@@ -218,37 +208,23 @@ fn simple_of(s: &Node) -> Result<Representation> {
                 .map(|c| node_text(c).map(|t| t.chars().collect()))
                 .transpose()?,
         },
-        "boolean" => Representation::Boolean { pattern: false },
-        "booleanPattern" => Representation::Boolean { pattern: true },
-        "integer" => Representation::Integer(IntegerRep::Signed),
-        "unsignedInteger" => Representation::Integer(IntegerRep::Unsigned),
         "boundedInteger" => Representation::Integer(IntegerRep::Bounded {
             min: long("minInclusive")?,
             max: long("maxInclusive")?,
         }),
-        "decimal" => Representation::Decimal,
-        "float" => Representation::Float,
-        "hexBinary" => Representation::Binary(BinaryKind::Hex),
-        "base64Binary" => Representation::Binary(BinaryKind::Base64),
-        "gYear" => Representation::DateTime(GYear),
-        "gYearMonth" => Representation::DateTime(GYearMonth),
-        "date" => Representation::DateTime(Date),
-        "dateTime" => Representation::DateTime(DateTime),
-        "gMonth" => Representation::DateTime(GMonth),
-        "gMonthDay" => Representation::DateTime(GMonthDay),
-        "gDay" => Representation::DateTime(GDay),
-        "time" => Representation::DateTime(Time),
         "list" => Representation::List(SimpleTypeId(s.uint("itemType")?)),
         "enumeration" => Representation::Enumeration {
             values: s
                 .kids
                 .iter()
                 .map(|v| node_text(v).map(Box::from))
-                .collect::<Result<Vec<Box<str>>>>()?
-                .into(),
+                .collect::<Result<_>>()?,
             base: SimpleTypeId(s.uint("base")?),
         },
-        _ => return Err(bad()),
+        name => {
+            let plain = PLAIN.iter().find(|(n, _)| *n == name);
+            plain.ok_or_else(bad)?.1.clone()
+        }
     })
 }
 
@@ -285,47 +261,31 @@ pub(super) fn type_of(t: &Node) -> Result<DType> {
             "empty" => d.content = DContent::Empty,
             "scalar" => d.content = DContent::Scalar(k.uint("type")?),
             "content" => {
-                let mut states = Vec::with_capacity(k.kids.len());
-                for s in &k.kids {
-                    let mut ps = Vec::with_capacity(s.kids.len());
-                    for p in &s.kids {
-                        let next = p.opt("next")?;
-                        ps.push(match p.name.as_str() {
-                            "se" => {
-                                DProd::Se { element: p.uint("element")?, next }
-                            }
-                            "seSet" => {
-                                DProd::SeSet { set: p.uint("set")?, next }
-                            }
-                            "seUri" => {
-                                DProd::SeUri { uri: p.uint("uri")?, next }
-                            }
-                            "seAny" => DProd::SeAny { next },
-                            "ee" => DProd::EE,
-                            "ch" => DProd::Ch { ty: p.uint("type")?, next },
-                            "at" => DProd::At {
-                                uri: p.uint("uri")?,
-                                local: p.uint("local")?,
-                                ty: p.uint("type")?,
-                                next,
-                            },
-                            "atUri" => {
-                                DProd::AtUri { uri: p.uint("uri")?, next }
-                            }
-                            "atAny" => DProd::AtAny { next },
-                            _ => {
-                                return Err(schema_err(
-                                    "an unknown production",
-                                ));
-                            }
-                        });
-                    }
-                    states.push(ps);
-                }
-                d.content = DContent::States(states);
+                d.content = DContent::States(k.each(|st| st.each(prod_of))?)
             }
             _ => {}
         }
     }
     Ok(d)
+}
+
+fn prod_of(p: &Node) -> Result<DProd> {
+    let next = p.opt("next")?;
+    Ok(match p.name.as_str() {
+        "se" => DProd::Se { element: p.uint("element")?, next },
+        "seSet" => DProd::SeSet { set: p.uint("set")?, next },
+        "seUri" => DProd::SeUri { uri: p.uint("uri")?, next },
+        "seAny" => DProd::SeAny { next },
+        "ee" => DProd::EE,
+        "ch" => DProd::Ch { ty: p.uint("type")?, next },
+        "at" => DProd::At {
+            uri: p.uint("uri")?,
+            local: p.uint("local")?,
+            ty: p.uint("type")?,
+            next,
+        },
+        "atUri" => DProd::AtUri { uri: p.uint("uri")?, next },
+        "atAny" => DProd::AtAny { next },
+        _ => return Err(schema_err("an unknown production")),
+    })
 }

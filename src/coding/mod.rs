@@ -136,6 +136,22 @@ impl<'a> Split<'a> {
 ///
 /// Implemented for `Vec<u8>` (grows without limit), [`SliceSink`] (a
 /// fixed buffer) and `&mut S` for any sink `S`.
+///
+/// ```
+/// use exi::coding::Sink;
+/// /// Counts octets and keeps none.
+/// struct Count(usize);
+/// impl Sink for Count {
+///     fn write(&mut self, octets: &[u8]) -> exi::Result<()> {
+///         self.0 += octets.len();
+///         Ok(())
+///     }
+/// }
+/// let mut sink = Count(0);
+/// sink.write(b"abc")?;
+/// assert_eq!(sink.0, 3);
+/// # Ok::<(), exi::Error>(())
+/// ```
 pub trait Sink {
     /// Takes all of `octets`, or none of them.
     ///
@@ -255,6 +271,15 @@ impl Sink for SliceSink<'_> {
 }
 
 /// A sink over any `std::io::Write`. Errors become `ErrorKind::Io`.
+///
+/// ```
+/// use exi::coding::{IoSink, Sink};
+/// let mut sink = IoSink(std::io::Cursor::new([0u8; 2]));
+/// sink.write(b"ab")?;
+/// assert_eq!(sink.0.get_ref(), b"ab");
+/// assert_eq!(sink.write(b"c").unwrap_err().kind(), exi::ErrorKind::Io);
+/// # Ok::<(), exi::Error>(())
+/// ```
 #[cfg(feature = "std")]
 pub struct IoSink<W: std::io::Write>(pub W);
 
@@ -269,6 +294,12 @@ impl<W: std::io::Write> Sink for IoSink<W> {
 
 /// Which part of the stream a coder call belongs to (module
 /// documentation).
+///
+/// ```
+/// use exi::{NameId, coding::Channel};
+/// let price = NameId { uri: 0, local: 1 };
+/// assert_ne!(Channel::Structure, Channel::Value(price));
+/// ```
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Channel {
     Structure,
@@ -277,6 +308,18 @@ pub enum Channel {
 }
 
 /// Writes n-bit values and octets. Implemented by each coding.
+///
+/// ```
+/// use exi::coding::{Channel::Structure, Encoder, byte_aligned::ByteEncoder};
+/// /// Any coding: the caller picks the encoder.
+/// fn flag<E: Encoder>(e: &mut E, on: bool) -> exi::Result<()> {
+///     e.nbit(Structure, on as u32, 1)
+/// }
+/// let mut e = ByteEncoder::new(Vec::new());
+/// flag(&mut e, true)?;
+/// assert_eq!(e.into_sink(), [1]);
+/// # Ok::<(), exi::Error>(())
+/// ```
 pub trait Encoder {
     /// Writes `value` as an n-bit unsigned integer of `width` bits
     /// (module documentation).
@@ -348,6 +391,15 @@ pub trait Encoder {
 }
 
 /// Reads n-bit values and octets. Implemented by each coding.
+///
+/// ```
+/// use exi::coding::{Channel::Structure, Decoder, byte_aligned::ByteDecoder};
+/// fn flag<D: Decoder>(d: &mut D) -> exi::Result<bool> {
+///     Ok(d.nbit(Structure, 1)? == 1)
+/// }
+/// assert!(flag(&mut ByteDecoder::new(&[1], &[]))?);
+/// # Ok::<(), exi::Error>(())
+/// ```
 pub trait Decoder {
     /// Reads an n-bit unsigned integer of `width` bits (`width ≤ 32`).
     ///

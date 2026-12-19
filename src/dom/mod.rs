@@ -193,6 +193,19 @@ pub(crate) struct DocInner<'g> {
 /// Every node belongs to one document and lives until it is removed or
 /// the document is dropped; unlinked nodes are still the document's,
 /// and are freed with it.
+///
+/// ```
+/// use exi::dom::Document;
+/// # use exi::strings::{GlobalConfig, GlobalStrings};
+/// # let strings = GlobalStrings::new(GlobalConfig::new())?;
+/// let mut doc = Document::new(&strings);
+/// let root = doc.new_element("root")?;
+/// let loose = doc.new_text("in no tree");
+/// doc.set_root(root)?;
+/// assert_eq!(doc.parent(loose), None);
+/// assert!(doc.contains(loose));                   // still the document's
+/// # Ok::<(), exi::Error>(())
+/// ```
 pub struct Document<'g> {
     inner: NonNull<DocInner<'g>>,
     _strings: PhantomData<&'g GlobalStrings>,

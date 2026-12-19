@@ -28,6 +28,18 @@ enum St {
 
 /// A document's events, in document order: an [`EventSource`] from
 /// [`Document::events`] or [`Document::subtree_events`].
+///
+/// ```
+/// use exi::{EventSource, OwnedEvent, Step, dom::Document};
+/// # use exi::strings::{GlobalConfig, GlobalStrings};
+/// # let strings = GlobalStrings::new(GlobalConfig::new())?;
+/// let mut doc = Document::new(&strings);
+/// let root = doc.new_element("a")?;
+/// doc.set_root(root)?;
+/// let mut events = doc.events();
+/// assert!(matches!(events.next()?, Step::Event(e, _) if e.to_owned() == OwnedEvent::StartDocument));
+/// # Ok::<(), exi::Error>(())
+/// ```
 pub struct DocEvents<'d, 'g> {
     doc: &'d Document<'g>,
     /// The element of a subtree; NULL for the whole document.

@@ -209,39 +209,24 @@ pub(crate) fn render_tables(m: &Model) -> String {
         "// communicating that changes are made under these same conditions.\n",
         "//\n",
     ));
-    let q = |s: &str| format!("{s:?}");
-    let _ = writeln!(o, "//! Generated from `schemas/exig-1.xsd` by");
-    let _ = writeln!(
-        o,
-        "//! `cargo test --features xsd exig_tables_are_current` (EXIG_REGEN=1 writes this file)."
-    );
-    let _ = writeln!(o, "//! Do not edit.");
-    let _ = writeln!(o);
-    let _ = writeln!(o, "use alloc::vec;");
-    let _ = writeln!(o);
-    let _ = writeln!(o, "use super::exig::{{Model, TypeModel}};");
-    let _ = writeln!(
-        o,
-        "use super::informed::{{ElementId, IntegerRep, Prod, Representation, SimpleTypeId}};"
-    );
-    let _ = writeln!(o, "use crate::OwnedName;");
-    let _ = writeln!(o);
-    let _ = writeln!(
-        o,
-        "fn n(uri: &str, local: &str) -> OwnedName {{\n    OwnedName::new(uri, local)\n}}"
-    );
-    let _ = writeln!(o);
-    let _ = writeln!(o, "#[allow(unused_imports)]");
-    let _ = writeln!(o, "pub(crate) fn model() -> Model {{");
-    let _ = writeln!(o, "    Model {{");
-    let _ = writeln!(o, "        strings: vec![");
+    o.push_str(concat!(
+        "//! Generated from `schemas/exig-1.xsd` by\n",
+        "//! `cargo test --features xsd exig_tables_are_current` (EXIG_REGEN=1 writes this file).\n",
+        "//! Do not edit.\n\n",
+        "use alloc::vec;\n\n",
+        "use super::exig::{Model, TypeModel};\n",
+        "use super::informed::{ElementId, IntegerRep, Prod, Representation, SimpleTypeId};\n",
+        "use crate::OwnedName;\n\n",
+        "fn n(uri: &str, local: &str) -> OwnedName {\n    OwnedName::new(uri, local)\n}\n\n",
+        "#[allow(unused_imports)]\n",
+        "pub(crate) fn model() -> Model {\n    Model {\n        strings: vec![\n",
+    ));
     for (u, ls) in &m.strings {
         let _ = writeln!(
             o,
-            "            ({}.into(), vec![{}]),",
-            q(u),
+            "            ({u:?}.into(), vec![{}]),",
             ls.iter()
-                .map(|l| format!("{}.into()", q(l)))
+                .map(|l| format!("{l:?}.into()"))
                 .collect::<Vec<_>>()
                 .join(", ")
         );

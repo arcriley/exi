@@ -159,6 +159,14 @@ pub(crate) enum Terminal {
 }
 
 /// Counts describing a grammar set.
+///
+/// ```
+/// use exi::grammar::{GrammarSet, informed::Representation};
+/// let mut b = GrammarSet::builder();
+/// b.simple_type(None, Representation::Float);
+/// assert_eq!(b.build()?.stats().simple_types, 1);
+/// # Ok::<(), exi::Error>(())
+/// ```
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct GrammarStats {
     pub element_declarations: u32,

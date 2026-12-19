@@ -199,6 +199,17 @@ pub enum Fit {
 
 /// One schema document: its target namespace (`""` for none), the
 /// location the other documents import it by, and its text.
+///
+/// ```
+/// use exi::dom::learn::Learner;
+/// let mut learned = Learner::new();
+/// learned.xml(br#"<a xmlns="urn:a"><b xmlns="urn:b">1</b></a>"#)?;
+/// let schemas = learned.schemas();
+/// assert_eq!((&*schemas[0].namespace, &*schemas[1].namespace), ("urn:a", "urn:b"));
+/// // The first imports the second by its location.
+/// assert!(schemas[0].text.contains(&format!("schemaLocation=\"{}\"", schemas[1].location)));
+/// # Ok::<(), exi::Error>(())
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LearnedSchema {
     pub namespace: String,
@@ -207,6 +218,16 @@ pub struct LearnedSchema {
 }
 
 /// Learns a schema from example documents. See the [module documentation](self).
+///
+/// ```
+/// use exi::dom::learn::Learner;
+/// let mut learned = Learner::new();
+/// learned.xml(b"<note><to>Ann</to></note>")?;
+/// learned.xml(b"<note/>")?;                       // so `to` is optional
+/// assert!(learned.schemas()[0].text.contains("minOccurs=\"0\""));
+/// assert!(learned.grammars()?.is_schema_informed());
+/// # Ok::<(), exi::Error>(())
+/// ```
 #[derive(Debug)]
 pub struct Learner {
     fit: Fit,

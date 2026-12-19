@@ -59,20 +59,24 @@ works, how the code is laid out, how to build and test it, the decisions already
 | `src/event.rs`, `src/name.rs`, `src/value.rs` | Events, names and typed values |
 | `src/stream.rs` | Layer 1 interfaces shared by all formats, `EventSource`, `EventSink` and `transcode` |
 | `src/coding/` | Bit and byte coding, datatypes, names, `BodyEncoder`/`BodyDecoder` |
-| `src/coding/block.rs` | Pre-compression and compression: blocks, channels, DEFLATE (feature `compression`) |
+| `src/coding/datatypes/`, `src/coding/names/` | Datatypes by kind (`big.rs` is Integers over 64 bits); string tables a reader uses and string values |
+| `src/coding/block.rs`, `src/coding/block/read.rs` | Pre-compression and compression: blocks, channels, DEFLATE (feature `compression`) |
 | `src/options.rs`, `src/header.rs`, `src/header/options_doc.rs` | Stream options, header and cookie, options document codec |
 | `src/engine.rs`, `src/engine/` | Shared grammar state and transitions. `codes.rs` builds and caches event code tables, `wire.rs` codes events and values, `probe.rs` handles tentative string table additions |
 | `src/reader.rs`, `src/writer.rs` | EXI stream types, construction, reset and event traits. Each has a `config.rs` for its configuration methods |
 | `src/reader/` | `input.rs` feeds the ring and tracks frame boundaries. `delivery.rs` returns or queues events for `next`, `bulk.rs` implements `decode_all` and `drain`, `decode.rs` reads headers and events, `session.rs` applies productions and resolves names, `blocks.rs` reads compressed blocks |
 | `src/writer/` | `body.rs` dispatches events, `canonical.rs` handles text and `xml:space`, `tag.rs` accepts complete start tags, `attributes.rs` writes pending tags, `wire.rs` writes codes, names and values, `output.rs` handles the sink and frames, `deviations.rs` counts schema deviations |
 | `src/canonical.rs` | Canonical EXI rules, value normalization, EXIficient differences |
-| `src/grammar/` | Built-in and schema-informed grammars, `.exig` reading and writing, code-table cache; `components.rs` turns schema components into grammars for both the XSD compiler and `dom::learn` |
+| `src/grammar/` | Built-in grammars (`builtin.rs`), schema-informed grammars (`informed.rs`: the builder; `informed/`: building, checks, minimizing, the built form) and the code-table cache. `components.rs` turns schema components into grammars for both the XSD compiler and `dom::learn` |
+| `src/grammar/exig/` | `.exig` files: `model.rs` and `walk.rs` (canonical order), `shape.rs`, `doc.rs` (the document form), `encode.rs` and `decode.rs` (model to document and back), `write.rs` and `read.rs` (EXI), `rust.rs` (generated source) |
 | `src/strings.rs`, `src/strings/hash.rs`, `src/tables.rs` | Global string pool and per-stream string tables |
 | `src/lexical.rs` | Lexical forms of typed values |
 | `src/xml/` | The XML 1.0 text reader and writer (libexi has its own parser on purpose); `whole.rs` reads whole documents in one loop for the DOM and `visit`; `scan.rs` holds the SSE2/SWAR byte scanners |
 | `src/xsd/` | XSD compiler (feature `xsd`) |
 | `src/html/` | HTML pipeline and the XHTML5 profile (features `html`, `html5ever`, `xhtml5`) |
-| `src/dom/` | Layer 2 document tree (feature `dom`): `mod.rs` types and node creation, `learn.rs` (schemas learned from example trees; with `xml`), `tree.rs`, `attr.rs`, `ns.rs`, `io.rs` (builder, events, `XmlParseOptions`), `parse.rs` (XML text straight into a tree), `arena.rs`, `raw.rs` (C structs) |
+| `src/dom/` | Layer 2 document tree (feature `dom`). `mod.rs` holds the document; `node.rs` ids; `create.rs`, `edit.rs`, `content.rs`, `copy.rs`, `adopt.rs`, `names.rs`, `attr.rs`, `tree.rs`, `path.rs` operations; `ns.rs` and `repair.rs` namespaces; `builder.rs`, `insert.rs`, `events.rs`, `io.rs`, `options.rs` input and output; `parse.rs` XML text straight into a tree |
+| `src/dom/learn.rs`, `src/dom/learn/` | Schemas learned from example trees (with `xml`): `observe.rs`, `stats.rs`, then `plan.rs`, `decls.rs`, then `xsd.rs` and `build.rs` |
+| `src/dom/raw.rs`, `src/dom/arena.rs`, `src/dom/slots.rs`, `src/dom/links.rs`, `src/dom/held.rs` | C structs and the memory behind them |
 | `src/capi/` | C ABI (feature `capi`). `mod.rs` defines layouts and re-exports the stream API. `imp/` holds config, event and handle conversions. `dom.rs` and `dom/` expose the libxml2-style C DOM |
 | `src/bin/exi.rs` | The `exi` command-line tool |
 | `include/` | Generated `exi.h` and hand-written `exi_dom.h` and `exi_libxml_compat.h` |

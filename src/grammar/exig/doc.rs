@@ -12,6 +12,31 @@
 
 use super::*;
 
+/// The EXIG elements of representations without facets.
+#[rustfmt::skip]
+pub(super) static PLAIN: [(&str, Representation); 16] = {
+    use DateTimeKind::*;
+    use Representation as R;
+    [
+        ("boolean", R::Boolean { pattern: false }),
+        ("booleanPattern", R::Boolean { pattern: true }),
+        ("integer", R::Integer(IntegerRep::Signed)),
+        ("unsignedInteger", R::Integer(IntegerRep::Unsigned)),
+        ("decimal", R::Decimal),
+        ("float", R::Float),
+        ("hexBinary", R::Binary(BinaryKind::Hex)),
+        ("base64Binary", R::Binary(BinaryKind::Base64)),
+        ("gYear", R::DateTime(GYear)),
+        ("gYearMonth", R::DateTime(GYearMonth)),
+        ("date", R::DateTime(Date)),
+        ("dateTime", R::DateTime(DateTime)),
+        ("gMonth", R::DateTime(GMonth)),
+        ("gMonthDay", R::DateTime(GMonthDay)),
+        ("gDay", R::DateTime(GDay)),
+        ("time", R::DateTime(Time)),
+    ]
+};
+
 /// An attribute use in the pool: name numbers, simple type, required.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct AttrUse {

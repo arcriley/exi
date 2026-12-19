@@ -1,160 +1,85 @@
-use alloc::string::String;
-use core::ffi::{c_char, c_void};
-use core::ptr;
+use core::ffi::{CStr, c_void};
 
-use crate::python::ffi::ExiPyStr;
-use crate::python::ffi::{
-    ExiPyErr, ExiPyKwName, ExiPyMethodDef, ExiPyPropDef, ExiPyResult,
-    ExiPyTypeDef, ExiPyVal, ExiPyValTag,
+use crate::python::ffi::{ExiPyMethodDef, ExiPyMethodFn, ExiPyTypeDef};
+use crate::python::value::{ExiPyVal, PyError, PyResult};
+
+use super::host::{get_attr, message, set_attr};
+
+static DOC: &CStr = c"SAXException(msg, exception=None)
+
+Encapsulate an XML error or warning.
+
+>>> import exi.sax
+>>> e = exi.sax.SAXException('bad input')
+>>> e.getMessage()
+'bad input'
+>>> str(e)
+'bad input'
+>>> e.getException() is None
+True
+";
+
+static GET_MESSAGE_DOC: &CStr = c"getMessage()
+
+Return a message for this exception.
+
+>>> import exi.sax
+>>> exi.sax.SAXException('oops').getMessage()
+'oops'
+";
+
+static GET_EXCEPTION_DOC: &CStr = c"getException()
+
+Return the embedded exception, or None if there was none.
+
+>>> import exi.sax
+>>> inner = ValueError('bad')
+>>> exi.sax.SAXException('wrap', inner).getException() is inner
+True
+";
+
+/// Stores the message and the exception it came from.
+pub(super) fn init(
+    exc: *mut c_void,
+    [msg, cause]: &[ExiPyVal; 2],
+) -> PyResult {
+    if msg.set().is_none() {
+        return Err(PyError::type_error(
+            c"SAXException() missing required argument: 'msg'",
+        ));
+    }
+    set_attr(exc, c"_msg", msg)?;
+    set_attr(exc, c"_exception", cause.given().unwrap_or(&ExiPyVal::NONE))
+}
+
+const INIT: ExiPyMethodFn =
+    method!("SAXException"["msg", "exception"] => init);
+
+/// What the subclasses of `SAXException` share.
+pub(super) const fn subclass(
+    name: &'static CStr,
+    full_name: &'static CStr,
+    doc: &'static CStr,
+) -> ExiPyTypeDef {
+    ExiPyTypeDef {
+        is_exception: true,
+        init_fn: Some(INIT),
+        base_type: &TYPE_DEF,
+        ..ExiPyTypeDef::new(name, full_name, doc)
+    }
+}
+
+static METHODS: &[ExiPyMethodDef] = methods! {
+    "getMessage"(0) => |exc, _| get_attr(exc, c"_msg"), GET_MESSAGE_DOC;
+    "getException"(0) => |exc, _| get_attr(exc, c"_exception"),
+        GET_EXCEPTION_DOC;
 };
-
-use super::host::{get_attr, set_attr};
-
-static DOC: &[u8] = b"\
-SAXException(msg, exception=None)\n\
-\n\
-Encapsulate an XML error or warning.\n\
-\n\
-    >>> import exi.sax\n\
-    >>> e = exi.sax.SAXException('bad input')\n\
-    >>> e.getMessage()\n\
-    'bad input'\n\
-    >>> str(e)\n\
-    'bad input'\n\
-    >>> e.getException() is None\n\
-    True\n\0";
-
-static GET_MESSAGE_DOC: &[u8] = b"\
-getMessage()\n\n\
-Return a message for this exception.\n\
-\n\
-    >>> import exi.sax\n\
-    >>> exi.sax.SAXException('oops').getMessage()\n\
-    'oops'\n\0";
-
-static GET_EXCEPTION_DOC: &[u8] = b"\
-getException()\n\n\
-Return the embedded exception, or None if there was none.\n\
-\n\
-    >>> import exi.sax\n\
-    >>> inner = ValueError('bad')\n\
-    >>> exi.sax.SAXException('wrap', inner).getException() is inner\n\
-    True\n\0";
-
-static KW_NAMES: &[ExiPyKwName] = &[
-    ExiPyKwName::from_bytes(b"msg\0"),
-    ExiPyKwName::from_bytes(b"exception\0"),
-    ExiPyKwName::NULL,
-];
-
-pub(crate) unsafe extern "C" fn sax_exception_init(
-    handle: *mut c_void,
-    argc: usize,
-    argv: *const ExiPyVal,
-) -> ExiPyResult {
-    crate::python::ffi::guard(|| unsafe {
-        if argc < 1 || argv.is_null() {
-            return ExiPyResult::err(
-                ExiPyErr::TypeError,
-                b"SAXException() missing required argument: 'msg'\0",
-            );
-        }
-        let args = core::slice::from_raw_parts(argv, argc);
-        if args[0].tag == ExiPyValTag::Unset {
-            return ExiPyResult::err(
-                ExiPyErr::TypeError,
-                b"SAXException() missing required argument: 'msg'\0",
-            );
-        }
-        let res = set_attr(handle, b"_msg\0", &args[0]);
-        if res.err != ExiPyErr::Ok {
-            return res;
-        }
-        let exc = if argc >= 2 && args[1].tag != ExiPyValTag::Unset {
-            args[1]
-        } else {
-            ExiPyVal::none()
-        };
-        let res = set_attr(handle, b"_exception\0", &exc);
-        if res.err != ExiPyErr::Ok {
-            return res;
-        }
-        ExiPyResult::ok_none()
-    })
-}
-
-unsafe extern "C" fn sax_exception_str(handle: *const c_void) -> ExiPyResult {
-    let res = get_attr(handle.cast_mut(), b"_msg\0");
-    if res.err != ExiPyErr::Ok {
-        return ExiPyResult::ok(ExiPyVal::from_str(ExiPyStr::from_string(
-            String::new(),
-        )));
-    }
-    res
-}
-
-unsafe extern "C" fn sax_exception_get_message(
-    handle: *mut c_void,
-    argc: usize,
-    _argv: *const ExiPyVal,
-) -> ExiPyResult {
-    if argc != 0 {
-        return ExiPyResult::err(
-            ExiPyErr::TypeError,
-            b"getMessage() takes 0 arguments\0",
-        );
-    }
-    get_attr(handle, b"_msg\0")
-}
-
-unsafe extern "C" fn sax_exception_get_exception(
-    handle: *mut c_void,
-    argc: usize,
-    _argv: *const ExiPyVal,
-) -> ExiPyResult {
-    if argc != 0 {
-        return ExiPyResult::err(
-            ExiPyErr::TypeError,
-            b"getException() takes 0 arguments\0",
-        );
-    }
-    get_attr(handle, b"_exception\0")
-}
-
-static METHODS: &[ExiPyMethodDef] = &[
-    ExiPyMethodDef::new(
-        b"getMessage\0",
-        GET_MESSAGE_DOC,
-        sax_exception_get_message,
-    ),
-    ExiPyMethodDef::new(
-        b"getException\0",
-        GET_EXCEPTION_DOC,
-        sax_exception_get_exception,
-    ),
-    ExiPyMethodDef::SENTINEL,
-];
-
-static PROPS: &[ExiPyPropDef] = &[ExiPyPropDef::SENTINEL];
 
 /// Type descriptor for `exi.sax.SAXException`.
 pub static TYPE_DEF: ExiPyTypeDef = ExiPyTypeDef {
-    name: c"SAXException".as_ptr(),
-    full_name: c"exi.sax.SAXException".as_ptr(),
-    doc: DOC.as_ptr().cast::<c_char>(),
-    accepts_stream: false,
-    new_fn: None,
-    free_fn: None,
-    str_fn: Some(sax_exception_str),
-    len_fn: None,
-    contains_fn: None,
-    getitem_fn: None,
-    setitem_fn: None,
+    str_fn: getter!(message),
+    base_type: core::ptr::null(),
+    new_kw_names: keywords!("msg", "exception"),
     methods: METHODS.as_ptr(),
-    props: PROPS.as_ptr(),
-    base_type: ptr::null(),
-    is_exception: true,
-    basetype: true,
-    init_fn: Some(sax_exception_init),
-    new_kw_names: KW_NAMES.as_ptr(),
+    ..subclass(c"SAXException", c"exi.sax.SAXException", DOC)
 };

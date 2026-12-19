@@ -1,113 +1,44 @@
-use alloc::boxed::Box;
-use core::ffi::{c_char, c_void};
-use core::ptr;
+use core::ffi::CStr;
 
-use crate::python::ffi::{
-    ExiPyErr, ExiPyMethodDef, ExiPyPropDef, ExiPyResult, ExiPyTypeDef,
-    ExiPyVal,
+use crate::python::call::{free, ignore};
+use crate::python::ffi::{ExiPyMethodDef, ExiPyTypeDef};
+use crate::python::value::ExiPyVal;
+
+static DOC: &CStr = c"DTDHandler()
+
+Handle DTD events (notation and unparsed entity declarations).
+
+>>> import exi.sax
+>>> dtd = exi.sax.DTDHandler()
+>>> dtd.notationDecl('gif', None, 'image/gif')
+";
+
+static NOTATION_DOC: &CStr = c"notationDecl(name, publicId, systemId)
+
+Handle a notation declaration event.
+
+>>> import exi.sax
+>>> exi.sax.DTDHandler().notationDecl('gif', None, 'image/gif')
+";
+
+static UNPARSED_DOC: &CStr =
+    c"unparsedEntityDecl(name, publicId, systemId, ndata)
+
+Handle an unparsed entity declaration event.
+
+>>> import exi.sax
+>>> exi.sax.DTDHandler().unparsedEntityDecl('logo', None, 'logo.gif', 'gif')
+";
+
+static METHODS: &[ExiPyMethodDef] = methods! {
+    "notationDecl"(3) => ignore, NOTATION_DOC;
+    "unparsedEntityDecl"(4) => ignore, UNPARSED_DOC;
 };
-
-static DOC: &[u8] = b"\
-DTDHandler()\n\
-\n\
-Handle DTD events (notation and unparsed entity declarations).\n\
-\n\
-    >>> import exi.sax\n\
-    >>> dtd = exi.sax.DTDHandler()\n\
-    >>> dtd.notationDecl('gif', None, 'image/gif')\n\0";
-
-static NOTATION_DOC: &[u8] = b"\
-notationDecl(name, publicId, systemId)\n\n\
-Handle a notation declaration event.\n\
-\n\
-    >>> import exi.sax\n\
-    >>> exi.sax.DTDHandler().notationDecl('gif', None, 'image/gif')\n\0";
-
-static UNPARSED_DOC: &[u8] = b"\
-unparsedEntityDecl(name, publicId, systemId, ndata)\n\n\
-Handle an unparsed entity declaration event.\n\
-\n\
-    >>> import exi.sax\n\
-    >>> exi.sax.DTDHandler().unparsedEntityDecl('logo', None, 'logo.gif', 'gif')\n\0";
-
-struct DTDHandlerState;
-
-unsafe extern "C" fn dtd_new(
-    argc: usize,
-    _argv: *const ExiPyVal,
-) -> ExiPyResult {
-    if argc != 0 {
-        return ExiPyResult::err(
-            ExiPyErr::TypeError,
-            b"DTDHandler() takes 0 arguments\0",
-        );
-    }
-    let ptr = Box::into_raw(Box::new(DTDHandlerState));
-    ExiPyResult::ok(ExiPyVal::obj(ptr.cast::<c_void>(), &TYPE_DEF))
-}
-
-unsafe extern "C" fn dtd_free(handle: *mut c_void) {
-    crate::python::ffi::guard(|| unsafe {
-        if !handle.is_null() {
-            drop(Box::from_raw(handle.cast::<DTDHandlerState>()));
-        }
-    })
-}
-
-unsafe extern "C" fn dtd_notation(
-    _handle: *mut c_void,
-    argc: usize,
-    _argv: *const ExiPyVal,
-) -> ExiPyResult {
-    if argc != 3 {
-        return ExiPyResult::err(
-            ExiPyErr::TypeError,
-            b"notationDecl() takes 3 arguments\0",
-        );
-    }
-    ExiPyResult::ok_none()
-}
-
-unsafe extern "C" fn dtd_unparsed(
-    _handle: *mut c_void,
-    argc: usize,
-    _argv: *const ExiPyVal,
-) -> ExiPyResult {
-    if argc != 4 {
-        return ExiPyResult::err(
-            ExiPyErr::TypeError,
-            b"unparsedEntityDecl() takes 4 arguments\0",
-        );
-    }
-    ExiPyResult::ok_none()
-}
-
-static METHODS: &[ExiPyMethodDef] = &[
-    ExiPyMethodDef::new(b"notationDecl\0", NOTATION_DOC, dtd_notation),
-    ExiPyMethodDef::new(b"unparsedEntityDecl\0", UNPARSED_DOC, dtd_unparsed),
-    ExiPyMethodDef::SENTINEL,
-];
-
-static PROPS: &[ExiPyPropDef] = &[ExiPyPropDef::SENTINEL];
 
 /// Type descriptor for `exi.sax.DTDHandler`.
 pub static TYPE_DEF: ExiPyTypeDef = ExiPyTypeDef {
-    name: c"DTDHandler".as_ptr(),
-    full_name: c"exi.sax.DTDHandler".as_ptr(),
-    doc: DOC.as_ptr().cast::<c_char>(),
-    accepts_stream: false,
-    new_fn: Some(dtd_new),
-    free_fn: Some(dtd_free),
-    str_fn: None,
-    len_fn: None,
-    contains_fn: None,
-    getitem_fn: None,
-    setitem_fn: None,
+    new_fn: constructor!("DTDHandler"(0) => |_| ExiPyVal::object((), &TYPE_DEF)),
+    free_fn: Some(free::<()>),
     methods: METHODS.as_ptr(),
-    props: PROPS.as_ptr(),
-    base_type: ptr::null(),
-    is_exception: false,
-    basetype: true,
-    init_fn: None,
-    new_kw_names: ptr::null(),
+    ..ExiPyTypeDef::new(c"DTDHandler", c"exi.sax.DTDHandler", DOC)
 };

@@ -1,270 +1,123 @@
-use alloc::boxed::Box;
-use core::ffi::{c_char, c_void};
-use core::ptr;
+use core::ffi::CStr;
 
-use crate::python::ffi::{
-    ExiPyErr, ExiPyMethodDef, ExiPyPropDef, ExiPyResult, ExiPyTypeDef,
-    ExiPyVal, ExiPyValTag,
-};
+use crate::Doctype;
 
-use super::inner::{
-    DomDocInner, DomNodeHandle, dom_err_from_exi, make_exi_name, wrap_node,
-};
+use crate::python::call::free;
+use crate::python::ffi::{ExiPyMethodDef, ExiPyTypeDef};
+use crate::python::value::{ExiPyVal, PyResult};
 
-static DOC: &[u8] = b"\
-DOMImplementation()\n\
-\n\
-Provides methods for creating Document and DocumentType objects.\n\
-\n\
-    >>> import exi.dom\n\
-    >>> impl = exi.dom.DOMImplementation()\n\
-    >>> impl.hasFeature('XML', '1.0')\n\
-    True\n\
-    >>> doc = impl.createDocument(None, 'root', None)\n\
-    >>> doc.toxml()\n\
-    '<root/>'\n\0";
+use super::DocumentType;
+use super::inner::{DomDocInner, DomNodeHandle, make_exi_name};
 
-static HAS_FEATURE_DOC: &[u8] = b"\
-hasFeature(feature, version)\n\n\
-Test whether the DOM implementation implements a specific feature.\n\
-\n\
-    >>> import exi.dom\n\
-    >>> exi.dom.DOMImplementation().hasFeature('XML', '2.0')\n\
-    True\n\0";
+static DOC: &CStr = c"DOMImplementation()
 
-static CREATE_DOC_DOC: &[u8] = b"\
-createDocument(namespaceURI, qualifiedName, doctype)\n\n\
-Create a new Document with an optional root element and DocumentType.\n\
-\n\
-    >>> import exi.dom\n\
-    >>> impl = exi.dom.DOMImplementation()\n\
-    >>> d = impl.createDocument('urn:x', 'x:root', None)\n\
-    >>> d.documentElement.namespaceURI\n\
-    'urn:x'\n\0";
+Provides methods for creating Document and DocumentType objects.
 
-static CREATE_DT_DOC: &[u8] = b"\
-createDocumentType(qualifiedName, publicId, systemId)\n\n\
-Create an empty DocumentType node.\n\
-\n\
-    >>> import exi.dom\n\
-    >>> impl = exi.dom.DOMImplementation()\n\
-    >>> dt = impl.createDocumentType('note', None, 'note.dtd')\n\
-    >>> dt.systemId\n\
-    'note.dtd'\n\0";
+>>> import exi.dom
+>>> impl = exi.dom.DOMImplementation()
+>>> impl.hasFeature('XML', '1.0')
+True
+>>> doc = impl.createDocument(None, 'root', None)
+>>> doc.toxml()
+'<root/>'
+";
 
-struct DOMImplState;
+static HAS_FEATURE_DOC: &CStr = c"hasFeature(feature, version)
 
-unsafe extern "C" fn impl_new(
-    argc: usize,
-    _argv: *const ExiPyVal,
-) -> ExiPyResult {
-    if argc != 0 {
-        return ExiPyResult::err(
-            ExiPyErr::TypeError,
-            b"DOMImplementation() takes 0 arguments\0",
-        );
-    }
-    let ptr = Box::into_raw(Box::new(DOMImplState));
-    ExiPyResult::ok(ExiPyVal::obj(ptr.cast::<c_void>(), &TYPE_DEF))
+Test whether the DOM implementation implements a specific feature.
+
+>>> import exi.dom
+>>> exi.dom.DOMImplementation().hasFeature('XML', '2.0')
+True
+";
+
+static CREATE_DOC_DOC: &CStr =
+    c"createDocument(namespaceURI, qualifiedName, doctype)
+
+Create a new Document with an optional root element and DocumentType.
+
+>>> import exi.dom
+>>> impl = exi.dom.DOMImplementation()
+>>> d = impl.createDocument('urn:x', 'x:root', None)
+>>> d.documentElement.namespaceURI
+'urn:x'
+";
+
+static CREATE_DT_DOC: &CStr =
+    c"createDocumentType(qualifiedName, publicId, systemId)
+
+Create an empty DocumentType node.
+
+>>> import exi.dom
+>>> impl = exi.dom.DOMImplementation()
+>>> dt = impl.createDocumentType('note', None, 'note.dtd')
+>>> dt.systemId
+'note.dtd'
+";
+
+pub(super) fn implementation() -> ExiPyVal {
+    ExiPyVal::object((), &TYPE_DEF)
 }
 
-unsafe extern "C" fn impl_free(handle: *mut c_void) {
-    crate::python::ffi::guard(|| unsafe {
-        if !handle.is_null() {
-            drop(Box::from_raw(handle.cast::<DOMImplState>()));
-        }
-    })
+fn has_feature((): (), [feature, _]: &[ExiPyVal; 2]) -> bool {
+    let feature = feature.as_utf8().unwrap_or("");
+    ["xml", "core"].iter().any(|f| feature.eq_ignore_ascii_case(f))
 }
 
-unsafe extern "C" fn impl_has_feature(
-    _handle: *mut c_void,
-    argc: usize,
-    argv: *const ExiPyVal,
-) -> ExiPyResult {
-    crate::python::ffi::guard(|| unsafe {
-        if argc != 2 || argv.is_null() {
-            return ExiPyResult::err(
-                ExiPyErr::TypeError,
-                b"hasFeature() takes 2 arguments\0",
-            );
-        }
-        let args = core::slice::from_raw_parts(argv, 2);
-        let feat = args[0].as_utf8().unwrap_or("");
-        let ok = feat.eq_ignore_ascii_case("xml")
-            || feat.eq_ignore_ascii_case("core");
-        ExiPyResult::ok(ExiPyVal::bool(ok))
-    })
-}
-
-unsafe extern "C" fn impl_create_doc(
-    _handle: *mut c_void,
-    argc: usize,
-    argv: *const ExiPyVal,
-) -> ExiPyResult {
-    crate::python::ffi::guard(|| unsafe {
-        if argc != 3 || argv.is_null() {
-            return ExiPyResult::err(
-                ExiPyErr::TypeError,
-                b"createDocument() takes 3 arguments\0",
-            );
-        }
-        let args = core::slice::from_raw_parts(argv, 3);
-        let uri = if args[0].tag == ExiPyValTag::None {
-            None
-        } else {
-            args[0].as_utf8()
-        };
-        let qname = if args[1].tag == ExiPyValTag::None {
-            None
-        } else {
-            args[1].as_utf8()
-        };
-
-        let Some(doc) = DomDocInner::new_empty() else {
-            return ExiPyResult::err(
-                ExiPyErr::MemoryError,
-                b"failed to allocate Document\0",
-            );
-        };
-        let doc_id = {
-            let mut inner = doc.borrow_mut();
-            if args[2].tag != ExiPyValTag::None {
-                if !args[2].has_handle(&super::DocumentType::TYPE_DEF) {
-                    return ExiPyResult::err(
-                        ExiPyErr::TypeError,
-                        b"expected DocumentType or None\0",
-                    );
-                }
-                let dt_h = &*args[2].ptr.cast::<DomNodeHandle>();
-                let dt_name =
-                    dt_h.doc.borrow().doc().node_name(dt_h.node).into();
-                let dtd_ptr = dt_h
-                    .doc
-                    .borrow()
-                    .doc()
-                    .raw(dt_h.node)
-                    .cast::<crate::dom::raw::RawDtd>();
-                let pub_id = {
-                    let p = (*dtd_ptr).ExternalID;
-                    if p.is_null() {
-                        ""
-                    } else {
-                        core::ffi::CStr::from_ptr(p.cast::<c_char>())
-                            .to_str()
-                            .unwrap_or("")
-                    }
-                };
-                let sys_id = {
-                    let p = (*dtd_ptr).SystemID;
-                    if p.is_null() {
-                        ""
-                    } else {
-                        core::ffi::CStr::from_ptr(p.cast::<c_char>())
-                            .to_str()
-                            .unwrap_or("")
-                    }
-                };
-                let name_s: alloc::string::String = dt_name;
-                inner.doc_mut().set_doctype(crate::Doctype {
-                    name: &name_s,
-                    public_id: pub_id,
-                    system_id: sys_id,
-                    text: "",
-                });
-            }
-            if let Some(qn) = qname {
-                let name = make_exi_name(uri, qn);
-                match inner.doc_mut().new_element(name) {
-                    Ok(root) => {
-                        if let Err(e) = inner.doc_mut().set_root(root) {
-                            return dom_err_from_exi(e);
-                        }
-                    }
-                    Err(e) => return dom_err_from_exi(e),
-                }
-            }
-            inner.doc().document_node()
-        };
-        ExiPyResult::ok(wrap_node(doc, doc_id))
-    })
-}
-
-unsafe extern "C" fn impl_create_dt(
-    _handle: *mut c_void,
-    argc: usize,
-    argv: *const ExiPyVal,
-) -> ExiPyResult {
-    crate::python::ffi::guard(|| unsafe {
-        if argc != 3 || argv.is_null() {
-            return ExiPyResult::err(
-                ExiPyErr::TypeError,
-                b"createDocumentType() takes 3 arguments\0",
-            );
-        }
-        let args = core::slice::from_raw_parts(argv, 3);
-        let Some(qname) = args[0].as_utf8() else {
-            return ExiPyResult::err(
-                ExiPyErr::TypeError,
-                b"qualifiedName must be str\0",
-            );
-        };
-        let pub_id = if args[1].tag == ExiPyValTag::None {
-            ""
-        } else {
-            args[1].as_utf8().unwrap_or("")
-        };
-        let sys_id = if args[2].tag == ExiPyValTag::None {
-            ""
-        } else {
-            args[2].as_utf8().unwrap_or("")
-        };
-        let Some(doc) = DomDocInner::new_empty() else {
-            return ExiPyResult::err(
-                ExiPyErr::MemoryError,
-                b"failed to allocate DocumentType\0",
-            );
-        };
-        let dt_id = doc.borrow_mut().doc_mut().set_doctype(crate::Doctype {
-            name: qname,
-            public_id: pub_id,
-            system_id: sys_id,
+fn create_document((): (), [uri, qname, doctype]: &[ExiPyVal; 3]) -> PyResult {
+    let h = DomDocInner::new_empty(c"failed to allocate Document")?;
+    if let Some(doctype) = doctype.given() {
+        let doctype = DomNodeHandle::arg(
+            doctype,
+            &DocumentType::TYPE_DEF,
+            c"expected DocumentType or None",
+        )?;
+        let [public, system] = DocumentType::external_ids(doctype);
+        h.tree_mut().set_doctype(Doctype {
+            name: doctype.tree().node_name(doctype.node),
+            public_id: &public.unwrap_or_default(),
+            system_id: &system.unwrap_or_default(),
             text: "",
         });
-        ExiPyResult::ok(wrap_node(doc, dt_id))
-    })
+    }
+    if let Some(qname) = qname.as_utf8() {
+        let mut doc = h.tree_mut();
+        let root = doc.new_element(make_exi_name(uri.as_utf8(), qname))?;
+        doc.set_root(root)?;
+    }
+    Ok(h.into_object())
 }
 
-static METHODS: &[ExiPyMethodDef] = &[
-    ExiPyMethodDef::new(b"hasFeature\0", HAS_FEATURE_DOC, impl_has_feature),
-    ExiPyMethodDef::new(b"createDocument\0", CREATE_DOC_DOC, impl_create_doc),
-    ExiPyMethodDef::new(
-        b"createDocumentType\0",
-        CREATE_DT_DOC,
-        impl_create_dt,
-    ),
-    ExiPyMethodDef::SENTINEL,
-];
+fn create_document_type(
+    (): (),
+    [qname, public, system]: &[ExiPyVal; 3],
+) -> PyResult {
+    let name = qname.text(c"qualifiedName must be str")?;
+    let mut h = DomDocInner::new_empty(c"failed to allocate DocumentType")?;
+    let node = h.tree_mut().set_doctype(Doctype {
+        name,
+        public_id: public.as_utf8().unwrap_or(""),
+        system_id: system.as_utf8().unwrap_or(""),
+        text: "",
+    });
+    h.node = node;
+    Ok(h.into_object())
+}
 
-static PROPS: &[ExiPyPropDef] = &[ExiPyPropDef::SENTINEL];
+static METHODS: &[ExiPyMethodDef] = methods! {
+    "hasFeature"(2) => has_feature, HAS_FEATURE_DOC;
+    "createDocument"(3) => create_document, CREATE_DOC_DOC;
+    "createDocumentType"(3) => create_document_type, CREATE_DT_DOC;
+};
 
 /// Type descriptor for `exi.dom.DOMImplementation`.
 pub static TYPE_DEF: ExiPyTypeDef = ExiPyTypeDef {
-    name: c"DOMImplementation".as_ptr(),
-    full_name: c"exi.dom.DOMImplementation".as_ptr(),
-    doc: DOC.as_ptr().cast::<c_char>(),
-    accepts_stream: false,
-    new_fn: Some(impl_new),
-    free_fn: Some(impl_free),
-    str_fn: None,
-    len_fn: None,
-    contains_fn: None,
-    getitem_fn: None,
-    setitem_fn: None,
+    new_fn: constructor!("DOMImplementation"(0) => |_| implementation()),
+    free_fn: Some(free::<()>),
     methods: METHODS.as_ptr(),
-    props: PROPS.as_ptr(),
-    base_type: ptr::null(),
-    is_exception: false,
-    basetype: true,
-    init_fn: None,
-    new_kw_names: ptr::null(),
+    ..ExiPyTypeDef::new(
+        c"DOMImplementation",
+        c"exi.dom.DOMImplementation",
+        DOC,
+    )
 };

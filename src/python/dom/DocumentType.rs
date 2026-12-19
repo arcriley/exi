@@ -1,121 +1,62 @@
-use core::ffi::{c_char, c_void};
-use core::ptr;
+use alloc::string::String;
+use core::ffi::CStr;
 
-use crate::python::ffi::{
-    ExiPyErr, ExiPyMethodDef, ExiPyPropDef, ExiPyResult, ExiPyTypeDef,
-    ExiPyVal,
-};
-use crate::python::sax::host::str_to_val;
+use crate::dom::raw::RawDtd;
 
-use super::Node::{self, node_free, node_str};
+use super::Node;
 use super::inner::DomNodeHandle;
+use crate::python::ffi::{ExiPyPropDef, ExiPyTypeDef};
 
-static DOC: &[u8] = b"\
-DocumentType()\n\
-\n\
-Represents the DOCTYPE declaration of a Document.\n\
-\n\
-    >>> import exi.dom\n\
-    >>> impl = exi.dom.getDOMImplementation()\n\
-    >>> dt = impl.createDocumentType('html', '-//W3C//DTD HTML', 'http://example.com')\n\
-    >>> dt.name\n\
-    'html'\n\
-    >>> dt.publicId\n\
-    '-//W3C//DTD HTML'\n\0";
+static DOC: &CStr = c"DocumentType()
 
-unsafe extern "C" fn dt_new(
-    _argc: usize,
-    _argv: *const ExiPyVal,
-) -> ExiPyResult {
-    ExiPyResult::err(
-        ExiPyErr::TypeError,
-        b"use DOMImplementation.createDocumentType() to create DocumentType nodes\0",
-    )
-}
+Represents the DOCTYPE declaration of a Document.
 
-unsafe extern "C" fn dt_name_get(handle: *const c_void) -> ExiPyResult {
-    crate::python::ffi::guard(|| unsafe {
-        let h = &*handle.cast::<DomNodeHandle>();
-        let inner = h.doc.borrow();
-        ExiPyResult::ok(str_to_val(inner.doc().node_name(h.node)))
+>>> import exi.dom
+>>> impl = exi.dom.getDOMImplementation()
+>>> dt = impl.createDocumentType('html', '-//W3C//DTD HTML', 'http://example.com')
+>>> dt.name
+'html'
+>>> dt.publicId
+'-//W3C//DTD HTML'
+";
+
+/// The public and system identifiers, `None` when empty.
+pub(super) fn external_ids(h: &DomNodeHandle) -> [Option<String>; 2] {
+    // SAFETY: `h` is a live Doctype node, which is a `RawDtd`; its
+    // strings end with a NUL.
+    let dtd = unsafe { &*h.tree().raw(h.node).cast::<RawDtd>() };
+    [dtd.ExternalID, dtd.SystemID].map(|id| {
+        if id.is_null() {
+            return None;
+        }
+        let id = unsafe { CStr::from_ptr(id.cast()) }.to_str().ok()?;
+        (!id.is_empty()).then(|| id.into())
     })
 }
 
-unsafe extern "C" fn dt_public_get(handle: *const c_void) -> ExiPyResult {
-    crate::python::ffi::guard(|| unsafe {
-        let h = &*handle.cast::<DomNodeHandle>();
-        let inner = h.doc.borrow();
-        let dtd = inner.doc().raw(h.node).cast::<crate::dom::raw::RawDtd>();
-        let ptr = (*dtd).ExternalID;
-        if ptr.is_null() {
-            return ExiPyResult::ok_none();
-        }
-        let cstr = core::ffi::CStr::from_ptr(ptr.cast::<c_char>());
-        match cstr.to_str() {
-            Ok(s) if !s.is_empty() => ExiPyResult::ok(str_to_val(s)),
-            _ => ExiPyResult::ok_none(),
-        }
-    })
+fn public_id(h: &DomNodeHandle) -> Option<String> {
+    let [public, _] = external_ids(h);
+    public
 }
 
-unsafe extern "C" fn dt_system_get(handle: *const c_void) -> ExiPyResult {
-    crate::python::ffi::guard(|| unsafe {
-        let h = &*handle.cast::<DomNodeHandle>();
-        let inner = h.doc.borrow();
-        let dtd = inner.doc().raw(h.node).cast::<crate::dom::raw::RawDtd>();
-        let ptr = (*dtd).SystemID;
-        if ptr.is_null() {
-            return ExiPyResult::ok_none();
-        }
-        let cstr = core::ffi::CStr::from_ptr(ptr.cast::<c_char>());
-        match cstr.to_str() {
-            Ok(s) if !s.is_empty() => ExiPyResult::ok(str_to_val(s)),
-            _ => ExiPyResult::ok_none(),
-        }
-    })
+fn system_id(h: &DomNodeHandle) -> Option<String> {
+    let [_, system] = external_ids(h);
+    system
 }
 
-static METHODS: &[ExiPyMethodDef] = &[ExiPyMethodDef::SENTINEL];
-static PROPS: &[ExiPyPropDef] = &[
-    ExiPyPropDef {
-        name: c"name".as_ptr(),
-        doc: c"Name of the DTD.".as_ptr(),
-        get: Some(dt_name_get),
-        set: None,
-    },
-    ExiPyPropDef {
-        name: c"publicId".as_ptr(),
-        doc: c"Public identifier of the external subset, or None.".as_ptr(),
-        get: Some(dt_public_get),
-        set: None,
-    },
-    ExiPyPropDef {
-        name: c"systemId".as_ptr(),
-        doc: c"System identifier of the external subset, or None.".as_ptr(),
-        get: Some(dt_system_get),
-        set: None,
-    },
-    ExiPyPropDef::SENTINEL,
-];
+static PROPS: &[ExiPyPropDef] = props! {
+    "name" => [Node::own_name], c"Name of the DTD.";
+    "publicId" => [public_id],
+        c"Public identifier of the external subset, or None.";
+    "systemId" => [system_id],
+        c"System identifier of the external subset, or None.";
+};
 
 /// Type descriptor for `exi.dom.DocumentType`.
 pub static TYPE_DEF: ExiPyTypeDef = ExiPyTypeDef {
-    name: c"DocumentType".as_ptr(),
-    full_name: c"exi.dom.DocumentType".as_ptr(),
-    doc: DOC.as_ptr().cast::<c_char>(),
-    accepts_stream: false,
-    new_fn: Some(dt_new),
-    free_fn: Some(node_free),
-    str_fn: Some(node_str),
-    len_fn: None,
-    contains_fn: None,
-    getitem_fn: None,
-    setitem_fn: None,
-    methods: METHODS.as_ptr(),
+    new_fn: constructor!(
+        refuse c"use DOMImplementation.createDocumentType() to create DocumentType nodes"
+    ),
     props: PROPS.as_ptr(),
-    base_type: &Node::TYPE_DEF,
-    is_exception: false,
-    basetype: true,
-    init_fn: None,
-    new_kw_names: ptr::null(),
+    ..Node::subtype(c"DocumentType", c"exi.dom.DocumentType", DOC)
 };

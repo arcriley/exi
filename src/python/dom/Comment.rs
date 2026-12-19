@@ -1,72 +1,31 @@
-use core::ffi::c_char;
-use core::ptr;
+use core::ffi::CStr;
 
-use crate::python::ffi::{
-    ExiPyErr, ExiPyMethodDef, ExiPyPropDef, ExiPyResult, ExiPyTypeDef,
-    ExiPyVal,
+use super::{Node, Text};
+use crate::python::ffi::{ExiPyPropDef, ExiPyTypeDef};
+
+static DOC: &CStr = c"Comment()
+
+Represents an XML comment node.
+
+>>> import exi.dom
+>>> doc = exi.dom.Document()
+>>> c = doc.createComment(' note ')
+>>> c.data
+' note '
+>>> c.toxml()
+'<!-- note -->'
+";
+
+static PROPS: &[ExiPyPropDef] = props! {
+    "data" => [Text::data, Text::set_data], c"Text content of the comment.";
+    "length" => [Text::length], c"Number of characters in the comment.";
 };
-
-use super::Node::{self, node_free, node_str};
-use super::Text::{chardata_get, chardata_len, chardata_set};
-
-static DOC: &[u8] = b"\
-Comment()\n\
-\n\
-Represents an XML comment node.\n\
-\n\
-    >>> import exi.dom\n\
-    >>> doc = exi.dom.Document()\n\
-    >>> c = doc.createComment(' note ')\n\
-    >>> c.data\n\
-    ' note '\n\
-    >>> c.toxml()\n\
-    '<!-- note -->'\n\0";
-
-unsafe extern "C" fn comment_new(
-    _argc: usize,
-    _argv: *const ExiPyVal,
-) -> ExiPyResult {
-    ExiPyResult::err(
-        ExiPyErr::TypeError,
-        b"use Document.createComment() to create Comment nodes\0",
-    )
-}
-
-static METHODS: &[ExiPyMethodDef] = &[ExiPyMethodDef::SENTINEL];
-static PROPS: &[ExiPyPropDef] = &[
-    ExiPyPropDef {
-        name: c"data".as_ptr(),
-        doc: c"Text content of the comment.".as_ptr(),
-        get: Some(chardata_get),
-        set: Some(chardata_set),
-    },
-    ExiPyPropDef {
-        name: c"length".as_ptr(),
-        doc: c"Number of characters in the comment.".as_ptr(),
-        get: Some(chardata_len),
-        set: None,
-    },
-    ExiPyPropDef::SENTINEL,
-];
 
 /// Type descriptor for `exi.dom.Comment`.
 pub static TYPE_DEF: ExiPyTypeDef = ExiPyTypeDef {
-    name: c"Comment".as_ptr(),
-    full_name: c"exi.dom.Comment".as_ptr(),
-    doc: DOC.as_ptr().cast::<c_char>(),
-    accepts_stream: false,
-    new_fn: Some(comment_new),
-    free_fn: Some(node_free),
-    str_fn: Some(node_str),
-    len_fn: None,
-    contains_fn: None,
-    getitem_fn: None,
-    setitem_fn: None,
-    methods: METHODS.as_ptr(),
+    new_fn: constructor!(
+        refuse c"use Document.createComment() to create Comment nodes"
+    ),
     props: PROPS.as_ptr(),
-    base_type: &Node::TYPE_DEF,
-    is_exception: false,
-    basetype: true,
-    init_fn: None,
-    new_kw_names: ptr::null(),
+    ..Node::subtype(c"Comment", c"exi.dom.Comment", DOC)
 };

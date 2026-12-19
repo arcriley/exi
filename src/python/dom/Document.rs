@@ -1,766 +1,354 @@
+use alloc::rc::Rc;
 use alloc::vec::Vec;
-use core::ffi::{c_char, c_void};
-use core::ptr;
+use core::ffi::CStr;
 
-use crate::dom::{NodeId, NodeKind};
+use crate::dom::{Document as ExiDocument, NodeId, NodeKind};
 use crate::grammar::GrammarSet;
 use crate::{Coding, Options, Writer, WriterConfig};
 
-use crate::python::ffi::{
-    ExiPyErr, ExiPyKwName, ExiPyMethodDef, ExiPyPropDef, ExiPyResult,
-    ExiPyTypeDef, ExiPyVal, ExiPyValTag,
-};
+use crate::python::ffi::{ExiPyMethodDef, ExiPyPropDef, ExiPyTypeDef};
+use crate::python::value::{ExiPyErr, ExiPyVal, PyError, PyResult};
 
-use super::DOMImplementation;
-use super::Element::{elem_get_by_tag, elem_get_by_tag_ns};
-use super::Node::{self, node_free, node_str};
-use super::inner::{
-    DomDocInner, DomNodeHandle, dom_err_from_exi, make_exi_name, wrap_node,
-};
+use super::Element::{get_elements_by_tag_name, get_elements_by_tag_name_ns};
+use super::inner::{DomDocInner, DomNodeHandle, make_exi_name};
+use super::{DOMImplementation, Node};
 
-static DOC: &[u8] = b"\
-Document()\n\
-\n\
-Represents an entire XML or EXI document.\n\
-\n\
-    >>> import exi.dom\n\
-    >>> doc = exi.dom.Document()\n\
-    >>> root = doc.createElement('catalog')\n\
-    >>> _ = doc.appendChild(root)\n\
-    >>> _ = root.appendChild(doc.createElement('book'))\n\
-    >>> doc.toxml()\n\
-    '<catalog><book/></catalog>'\n\0";
+static DOC: &CStr = c"Document()
 
-static CREATE_ELEM_DOC: &[u8] = b"\
-createElement(tagName)\n\n\
-Create an Element node with the given tag name.\n\
-\n\
-    >>> import exi.dom\n\
-    >>> doc = exi.dom.Document()\n\
-    >>> doc.createElement('item').tagName\n\
-    'item'\n\0";
+Represents an entire XML or EXI document.
 
-static CREATE_ELEM_NS_DOC: &[u8] = b"\
-createElementNS(namespaceURI, qualifiedName)\n\n\
-Create an Element node with a namespace URI and qualified name.\n\
-\n\
-    >>> import exi.dom\n\
-    >>> doc = exi.dom.Document()\n\
-    >>> el = doc.createElementNS('urn:x', 'x:item')\n\
-    >>> (el.namespaceURI, el.localName)\n\
-    ('urn:x', 'item')\n\0";
+>>> import exi.dom
+>>> doc = exi.dom.Document()
+>>> root = doc.createElement('catalog')
+>>> _ = doc.appendChild(root)
+>>> _ = root.appendChild(doc.createElement('book'))
+>>> doc.toxml()
+'<catalog><book/></catalog>'
+";
 
-static CREATE_TEXT_DOC: &[u8] = b"\
-createTextNode(data)\n\n\
-Create a Text node with the given string data.\n\
-\n\
-    >>> import exi.dom\n\
-    >>> doc = exi.dom.Document()\n\
-    >>> doc.createTextNode('hello').data\n\
-    'hello'\n\0";
+static CREATE_ELEM_DOC: &CStr = c"createElement(tagName)
 
-static CREATE_COMMENT_DOC: &[u8] = b"\
-createComment(data)\n\n\
-Create a Comment node.\n\
-\n\
-    >>> import exi.dom\n\
-    >>> doc = exi.dom.Document()\n\
-    >>> doc.createComment(' note ').data\n\
-    ' note '\n\0";
+Create an Element node with the given tag name.
 
-static CREATE_PI_DOC: &[u8] = b"\
-createProcessingInstruction(target, data)\n\n\
-Create a ProcessingInstruction node.\n\
-\n\
-    >>> import exi.dom\n\
-    >>> doc = exi.dom.Document()\n\
-    >>> doc.createProcessingInstruction('pi', 'x').target\n\
-    'pi'\n\0";
+>>> import exi.dom
+>>> doc = exi.dom.Document()
+>>> doc.createElement('item').tagName
+'item'
+";
 
-static CREATE_ATTR_DOC: &[u8] = b"\
-createAttribute(name)\n\n\
-Create a detached Attr node.\n\
-\n\
-    >>> import exi.dom\n\
-    >>> doc = exi.dom.Document()\n\
-    >>> doc.createAttribute('id').name\n\
-    'id'\n\0";
+static CREATE_ELEM_NS_DOC: &CStr =
+    c"createElementNS(namespaceURI, qualifiedName)
 
-static CREATE_ATTR_NS_DOC: &[u8] = b"\
-createAttributeNS(namespaceURI, qualifiedName)\n\n\
-Create a detached namespace-qualified Attr node.\n\
-\n\
-    >>> import exi.dom\n\
-    >>> doc = exi.dom.Document()\n\
-    >>> a = doc.createAttributeNS('urn:x', 'x:id')\n\
-    >>> (a.namespaceURI, a.localName)\n\
-    ('urn:x', 'id')\n\0";
+Create an Element node with a namespace URI and qualified name.
 
-static CREATE_FRAG_DOC: &[u8] = b"\
-createDocumentFragment()\n\n\
-Create an empty DocumentFragment node.\n\
-\n\
-    >>> import exi.dom\n\
-    >>> doc = exi.dom.Document()\n\
-    >>> doc.createDocumentFragment().nodeType == exi.dom.DOCUMENT_FRAGMENT_NODE\n\
-    True\n\0";
+>>> import exi.dom
+>>> doc = exi.dom.Document()
+>>> el = doc.createElementNS('urn:x', 'x:item')
+>>> (el.namespaceURI, el.localName)
+('urn:x', 'item')
+";
 
-static IMPORT_NODE_DOC: &[u8] = b"\
-importNode(node, deep=False)\n\n\
-Import a node from another document into this document.\n\
-\n\
-    >>> import exi.dom\n\
-    >>> d1 = exi.dom.parseString('<a><b>hi</b></a>')\n\
-    >>> d2 = exi.dom.Document()\n\
-    >>> imp = d2.importNode(d1.documentElement, True)\n\
-    >>> imp.toxml()\n\
-    '<a><b>hi</b></a>'\n\0";
+static CREATE_TEXT_DOC: &CStr = c"createTextNode(data)
 
-static GET_ELEMS_DOC: &[u8] = b"\
-getElementsByTagName(name)\n\n\
-Return a NodeList of all elements in the document with tag name 'name'.\n\
-\n\
-    >>> import exi.dom\n\
-    >>> doc = exi.dom.parseString('<a><b/><b/></a>')\n\
-    >>> len(doc.getElementsByTagName('b'))\n\
-    2\n\0";
+Create a Text node with the given string data.
 
-static GET_ELEMS_NS_DOC: &[u8] = b"\
-getElementsByTagNameNS(namespaceURI, localName)\n\n\
-Return a NodeList of all elements matching (namespaceURI, localName).\n\
-\n\
-    >>> import exi.dom\n\
-    >>> doc = exi.dom.parseString('<a xmlns=\"urn:x\"><b/></a>')\n\
-    >>> len(doc.getElementsByTagNameNS('urn:x', 'b'))\n\
-    1\n\0";
+>>> import exi.dom
+>>> doc = exi.dom.Document()
+>>> doc.createTextNode('hello').data
+'hello'
+";
 
-static GET_BY_ID_DOC: &[u8] = b"\
-getElementById(elementId)\n\n\
-Return the first element with an 'id' or 'xml:id' attribute matching elementId, or None.\n\
-\n\
-    >>> import exi.dom\n\
-    >>> doc = exi.dom.parseString('<a><b id=\"target\"/></a>')\n\
-    >>> doc.getElementById('target').tagName\n\
-    'b'\n\0";
+static CREATE_COMMENT_DOC: &CStr = c"createComment(data)
 
-static TOEXI_DOC: &[u8] = b"\
-toexi(schema=None, strict=False, coding='bit-packed')\n\n\
-Serialize this Document to EXI bytes (optionally schema-informed).\n\
-\n\
-    >>> import exi.dom\n\
-    >>> doc = exi.dom.parseString('<root><x>1</x></root>')\n\
-    >>> exi_bytes = doc.toexi()\n\
-    >>> exi.dom.parseString(exi_bytes).toxml()\n\
-    '<root><x>1</x></root>'\n\0";
+Create a Comment node.
 
-static KW_IMPORT: &[ExiPyKwName] = &[
-    ExiPyKwName::from_bytes(b"node\0"),
-    ExiPyKwName::from_bytes(b"deep\0"),
-    ExiPyKwName::NULL,
-];
+>>> import exi.dom
+>>> doc = exi.dom.Document()
+>>> doc.createComment(' note ').data
+' note '
+";
 
-static KW_TOEXI: &[ExiPyKwName] = &[
-    ExiPyKwName::from_bytes(b"schema\0"),
-    ExiPyKwName::from_bytes(b"strict\0"),
-    ExiPyKwName::from_bytes(b"coding\0"),
-    ExiPyKwName::NULL,
-];
+static CREATE_PI_DOC: &CStr = c"createProcessingInstruction(target, data)
 
-unsafe extern "C" fn doc_new(
-    argc: usize,
-    _argv: *const ExiPyVal,
-) -> ExiPyResult {
-    if argc != 0 {
-        return ExiPyResult::err(
-            ExiPyErr::TypeError,
-            b"Document() takes 0 arguments\0",
-        );
-    }
-    let Some(doc) = DomDocInner::new_empty() else {
-        return ExiPyResult::err(
-            ExiPyErr::MemoryError,
-            b"failed to allocate Document\0",
-        );
+Create a ProcessingInstruction node.
+
+>>> import exi.dom
+>>> doc = exi.dom.Document()
+>>> doc.createProcessingInstruction('pi', 'x').target
+'pi'
+";
+
+static CREATE_ATTR_DOC: &CStr = c"createAttribute(name)
+
+Create a detached Attr node.
+
+>>> import exi.dom
+>>> doc = exi.dom.Document()
+>>> doc.createAttribute('id').name
+'id'
+";
+
+static CREATE_ATTR_NS_DOC: &CStr =
+    c"createAttributeNS(namespaceURI, qualifiedName)
+
+Create a detached namespace-qualified Attr node.
+
+>>> import exi.dom
+>>> doc = exi.dom.Document()
+>>> a = doc.createAttributeNS('urn:x', 'x:id')
+>>> (a.namespaceURI, a.localName)
+('urn:x', 'id')
+";
+
+static CREATE_FRAG_DOC: &CStr = c"createDocumentFragment()
+
+Create an empty DocumentFragment node.
+
+>>> import exi.dom
+>>> doc = exi.dom.Document()
+>>> doc.createDocumentFragment().nodeType == exi.dom.DOCUMENT_FRAGMENT_NODE
+True
+";
+
+static IMPORT_NODE_DOC: &CStr = c"importNode(node, deep=False)
+
+Import a node from another document into this document.
+
+>>> import exi.dom
+>>> d1 = exi.dom.parseString('<a><b>hi</b></a>')
+>>> d2 = exi.dom.Document()
+>>> imp = d2.importNode(d1.documentElement, True)
+>>> imp.toxml()
+'<a><b>hi</b></a>'
+";
+
+static GET_ELEMS_DOC: &CStr = c"getElementsByTagName(name)
+
+Return a NodeList of all elements in the document with tag name 'name'.
+
+>>> import exi.dom
+>>> doc = exi.dom.parseString('<a><b/><b/></a>')
+>>> len(doc.getElementsByTagName('b'))
+2
+";
+
+static GET_ELEMS_NS_DOC: &CStr =
+    cr#"getElementsByTagNameNS(namespaceURI, localName)
+
+Return a NodeList of all elements matching (namespaceURI, localName).
+
+>>> import exi.dom
+>>> doc = exi.dom.parseString('<a xmlns="urn:x"><b/></a>')
+>>> len(doc.getElementsByTagNameNS('urn:x', 'b'))
+1
+"#;
+
+static GET_BY_ID_DOC: &CStr = cr#"getElementById(elementId)
+
+Return the first element with an 'id' or 'xml:id' attribute matching elementId, or None.
+
+>>> import exi.dom
+>>> doc = exi.dom.parseString('<a><b id="target"/></a>')
+>>> doc.getElementById('target').tagName
+'b'
+"#;
+
+static TOEXI_DOC: &CStr =
+    c"toexi(schema=None, strict=False, coding='bit-packed')
+
+Serialize this Document to EXI bytes (optionally schema-informed).
+
+>>> import exi.dom
+>>> doc = exi.dom.parseString('<root><x>1</x></root>')
+>>> exi_bytes = doc.toexi()
+>>> exi.dom.parseString(exi_bytes).toxml()
+'<root><x>1</x></root>'
+";
+
+const DATA: &CStr = c"data must be str";
+
+fn new(_: &[ExiPyVal; 0]) -> PyResult {
+    let h = DomDocInner::new_empty(c"failed to allocate Document")?;
+    Ok(h.into_object())
+}
+
+/// Reads `(namespaceURI, qualifiedName)` arguments.
+fn name_args([uri, qname]: &[ExiPyVal; 2]) -> PyResult<crate::Name<'_>> {
+    let uri = uri.opt_text(c"uri must be str or None")?;
+    Ok(make_exi_name(uri, qname.text(c"qualifiedName must be str")?))
+}
+
+/// Adds a node with `make` and returns its Python object.
+fn create(
+    h: &DomNodeHandle,
+    make: impl FnOnce(&mut ExiDocument<'static>) -> crate::Result<NodeId>,
+) -> PyResult {
+    let id = make(&mut h.tree_mut())?;
+    Ok(h.wrap(id))
+}
+
+fn create_element(h: &DomNodeHandle, [tag]: &[ExiPyVal; 1]) -> PyResult {
+    let tag = tag.text(c"tagName must be str")?;
+    create(h, |doc| doc.new_element(tag))
+}
+
+fn create_element_ns(h: &DomNodeHandle, args: &[ExiPyVal; 2]) -> PyResult {
+    let name = name_args(args)?;
+    create(h, |doc| doc.new_element(name))
+}
+
+fn create_text_node(h: &DomNodeHandle, [data]: &[ExiPyVal; 1]) -> PyResult {
+    let data = data.text(DATA)?;
+    create(h, |doc| Ok(doc.new_text(data)))
+}
+
+fn create_comment(h: &DomNodeHandle, [data]: &[ExiPyVal; 1]) -> PyResult {
+    let data = data.text(DATA)?;
+    create(h, |doc| Ok(doc.new_comment(data)))
+}
+
+fn create_pi(h: &DomNodeHandle, [target, data]: &[ExiPyVal; 2]) -> PyResult {
+    let (target, data) =
+        (target.text(c"target must be str")?, data.text(DATA)?);
+    create(h, |doc| Ok(doc.new_pi(target, data)))
+}
+
+fn create_attribute(h: &DomNodeHandle, [name]: &[ExiPyVal; 1]) -> PyResult {
+    let name = name.text(c"name must be str")?;
+    create(h, |doc| doc.new_attribute(name, ""))
+}
+
+fn create_attribute_ns(h: &DomNodeHandle, args: &[ExiPyVal; 2]) -> PyResult {
+    let name = name_args(args)?;
+    create(h, |doc| doc.new_attribute(name, ""))
+}
+
+/// A fragment is an element that the document has marked as one.
+fn create_fragment(h: &DomNodeHandle, _: &[ExiPyVal; 0]) -> PyResult {
+    let id = h.tree_mut().new_element("__fragment")?;
+    h.doc.borrow_mut().mark_fragment(id);
+    Ok(h.wrap(id))
+}
+
+fn import_node(h: &DomNodeHandle, [node, deep]: &[ExiPyVal; 2]) -> PyResult {
+    let Some(node) = node.set() else {
+        return Err(PyError::type_error(
+            c"importNode() missing required argument: 'node'",
+        ));
     };
-    let doc_id = doc.borrow().doc().document_node();
-    ExiPyResult::ok(wrap_node(doc, doc_id))
-}
-
-unsafe extern "C" fn doc_create_elem(
-    handle: *mut c_void,
-    argc: usize,
-    argv: *const ExiPyVal,
-) -> ExiPyResult {
-    crate::python::ffi::guard(|| unsafe {
-        if argc != 1 || argv.is_null() {
-            return ExiPyResult::err(
-                ExiPyErr::TypeError,
-                b"createElement() takes 1 argument\0",
-            );
+    let node = Node::node_arg(node, c"expected Node")?;
+    let deep = deep.flag(c"deep must be bool")?;
+    create(h, |doc| {
+        if Rc::ptr_eq(&h.doc, &node.doc) {
+            return doc.copy(node.node, deep);
         }
-        let Some(tag) = (&*argv).as_utf8() else {
-            return ExiPyResult::err(
-                ExiPyErr::TypeError,
-                b"tagName must be str\0",
-            );
-        };
-        let h = &*handle.cast::<DomNodeHandle>();
-        let res = h.doc.borrow_mut().doc_mut().new_element(tag);
-        match res {
-            Ok(id) => ExiPyResult::ok(wrap_node(h.doc.clone(), id)),
-            Err(e) => dom_err_from_exi(e),
-        }
+        doc.import(&node.tree(), node.node, deep)
     })
 }
 
-unsafe extern "C" fn doc_create_elem_ns(
-    handle: *mut c_void,
-    argc: usize,
-    argv: *const ExiPyVal,
-) -> ExiPyResult {
-    crate::python::ffi::guard(|| unsafe {
-        if argc != 2 || argv.is_null() {
-            return ExiPyResult::err(
-                ExiPyErr::TypeError,
-                b"createElementNS() takes 2 arguments\0",
-            );
-        }
-        let args = core::slice::from_raw_parts(argv, 2);
-        let uri = if args[0].tag == ExiPyValTag::None {
-            None
-        } else if let Some(s) = args[0].as_utf8() {
-            Some(s)
-        } else {
-            return ExiPyResult::err(
-                ExiPyErr::TypeError,
-                b"uri must be str or None\0",
-            );
-        };
-        let Some(qname) = args[1].as_utf8() else {
-            return ExiPyResult::err(
-                ExiPyErr::TypeError,
-                b"qualifiedName must be str\0",
-            );
-        };
-        let name = make_exi_name(uri, qname);
-        let h = &*handle.cast::<DomNodeHandle>();
-        let res = h.doc.borrow_mut().doc_mut().new_element(name);
-        match res {
-            Ok(id) => ExiPyResult::ok(wrap_node(h.doc.clone(), id)),
-            Err(e) => dom_err_from_exi(e),
-        }
-    })
-}
+const XML_ID: (&str, &str) = ("http://www.w3.org/XML/1998/namespace", "id");
 
-unsafe extern "C" fn doc_create_text(
-    handle: *mut c_void,
-    argc: usize,
-    argv: *const ExiPyVal,
-) -> ExiPyResult {
-    crate::python::ffi::guard(|| unsafe {
-        if argc != 1 || argv.is_null() {
-            return ExiPyResult::err(
-                ExiPyErr::TypeError,
-                b"createTextNode() takes 1 argument\0",
-            );
-        }
-        let Some(text) = (&*argv).as_utf8() else {
-            return ExiPyResult::err(
-                ExiPyErr::TypeError,
-                b"data must be str\0",
-            );
-        };
-        let h = &*handle.cast::<DomNodeHandle>();
-        let id = h.doc.borrow_mut().doc_mut().new_text(text);
-        ExiPyResult::ok(wrap_node(h.doc.clone(), id))
-    })
-}
-
-unsafe extern "C" fn doc_create_comment(
-    handle: *mut c_void,
-    argc: usize,
-    argv: *const ExiPyVal,
-) -> ExiPyResult {
-    crate::python::ffi::guard(|| unsafe {
-        if argc != 1 || argv.is_null() {
-            return ExiPyResult::err(
-                ExiPyErr::TypeError,
-                b"createComment() takes 1 argument\0",
-            );
-        }
-        let Some(text) = (&*argv).as_utf8() else {
-            return ExiPyResult::err(
-                ExiPyErr::TypeError,
-                b"data must be str\0",
-            );
-        };
-        let h = &*handle.cast::<DomNodeHandle>();
-        let id = h.doc.borrow_mut().doc_mut().new_comment(text);
-        ExiPyResult::ok(wrap_node(h.doc.clone(), id))
-    })
-}
-
-unsafe extern "C" fn doc_create_pi(
-    handle: *mut c_void,
-    argc: usize,
-    argv: *const ExiPyVal,
-) -> ExiPyResult {
-    crate::python::ffi::guard(|| unsafe {
-        if argc != 2 || argv.is_null() {
-            return ExiPyResult::err(
-                ExiPyErr::TypeError,
-                b"createProcessingInstruction() takes 2 arguments\0",
-            );
-        }
-        let args = core::slice::from_raw_parts(argv, 2);
-        let Some(target) = args[0].as_utf8() else {
-            return ExiPyResult::err(
-                ExiPyErr::TypeError,
-                b"target must be str\0",
-            );
-        };
-        let Some(data) = args[1].as_utf8() else {
-            return ExiPyResult::err(
-                ExiPyErr::TypeError,
-                b"data must be str\0",
-            );
-        };
-        let h = &*handle.cast::<DomNodeHandle>();
-        let id = h.doc.borrow_mut().doc_mut().new_pi(target, data);
-        ExiPyResult::ok(wrap_node(h.doc.clone(), id))
-    })
-}
-
-unsafe extern "C" fn doc_create_attr(
-    handle: *mut c_void,
-    argc: usize,
-    argv: *const ExiPyVal,
-) -> ExiPyResult {
-    crate::python::ffi::guard(|| unsafe {
-        if argc != 1 || argv.is_null() {
-            return ExiPyResult::err(
-                ExiPyErr::TypeError,
-                b"createAttribute() takes 1 argument\0",
-            );
-        }
-        let Some(name) = (&*argv).as_utf8() else {
-            return ExiPyResult::err(
-                ExiPyErr::TypeError,
-                b"name must be str\0",
-            );
-        };
-        let h = &*handle.cast::<DomNodeHandle>();
-        let res = h.doc.borrow_mut().doc_mut().new_attribute(name, "");
-        match res {
-            Ok(id) => ExiPyResult::ok(wrap_node(h.doc.clone(), id)),
-            Err(e) => dom_err_from_exi(e),
-        }
-    })
-}
-
-unsafe extern "C" fn doc_create_attr_ns(
-    handle: *mut c_void,
-    argc: usize,
-    argv: *const ExiPyVal,
-) -> ExiPyResult {
-    crate::python::ffi::guard(|| unsafe {
-        if argc != 2 || argv.is_null() {
-            return ExiPyResult::err(
-                ExiPyErr::TypeError,
-                b"createAttributeNS() takes 2 arguments\0",
-            );
-        }
-        let args = core::slice::from_raw_parts(argv, 2);
-        let uri = if args[0].tag == ExiPyValTag::None {
-            None
-        } else if let Some(s) = args[0].as_utf8() {
-            Some(s)
-        } else {
-            return ExiPyResult::err(
-                ExiPyErr::TypeError,
-                b"uri must be str or None\0",
-            );
-        };
-        let Some(qname) = args[1].as_utf8() else {
-            return ExiPyResult::err(
-                ExiPyErr::TypeError,
-                b"qualifiedName must be str\0",
-            );
-        };
-        let name = make_exi_name(uri, qname);
-        let h = &*handle.cast::<DomNodeHandle>();
-        let res = h.doc.borrow_mut().doc_mut().new_attribute(name, "");
-        match res {
-            Ok(id) => ExiPyResult::ok(wrap_node(h.doc.clone(), id)),
-            Err(e) => dom_err_from_exi(e),
-        }
-    })
-}
-
-unsafe extern "C" fn doc_create_frag(
-    handle: *mut c_void,
-    argc: usize,
-    _argv: *const ExiPyVal,
-) -> ExiPyResult {
-    crate::python::ffi::guard(|| unsafe {
-        if argc != 0 {
-            return ExiPyResult::err(
-                ExiPyErr::TypeError,
-                b"createDocumentFragment() takes 0 arguments\0",
-            );
-        }
-        let h = &*handle.cast::<DomNodeHandle>();
-        let mut inner = h.doc.borrow_mut();
-        let id = match inner.doc_mut().new_element("__fragment") {
-            Ok(id) => id,
-            Err(e) => return dom_err_from_exi(e),
-        };
-        inner.mark_fragment(id);
-        drop(inner);
-        ExiPyResult::ok(wrap_node(h.doc.clone(), id))
-    })
-}
-
-unsafe extern "C" fn doc_import_node(
-    handle: *mut c_void,
-    argc: usize,
-    argv: *const ExiPyVal,
-) -> ExiPyResult {
-    crate::python::ffi::guard(|| unsafe {
-        if argc < 1 || argv.is_null() {
-            return ExiPyResult::err(
-                ExiPyErr::TypeError,
-                b"importNode() missing required argument: 'node'\0",
-            );
-        }
-        let args = core::slice::from_raw_parts(argv, argc);
-        if !args[0].has_handle(&super::Node::TYPE_DEF) {
-            return ExiPyResult::err(ExiPyErr::TypeError, b"expected Node\0");
-        }
-        let deep = if args.len() >= 2 && args[1].tag != ExiPyValTag::Unset {
-            match args[1].tag {
-                ExiPyValTag::Bool | ExiPyValTag::Int => args[1].int_val != 0,
-                _ => {
-                    return ExiPyResult::err(
-                        ExiPyErr::TypeError,
-                        b"deep must be bool\0",
-                    );
-                }
-            }
-        } else {
-            false
-        };
-        let h = &*handle.cast::<DomNodeHandle>();
-        let src_h = &*args[0].ptr.cast::<DomNodeHandle>();
-        if alloc::rc::Rc::ptr_eq(&h.doc, &src_h.doc) {
-            let res = h.doc.borrow_mut().doc_mut().copy(src_h.node, deep);
-            return match res {
-                Ok(id) => ExiPyResult::ok(wrap_node(h.doc.clone(), id)),
-                Err(e) => dom_err_from_exi(e),
-            };
-        }
-        let res = {
-            let mut dst = h.doc.borrow_mut();
-            let src = src_h.doc.borrow();
-            dst.doc_mut().import(src.doc(), src_h.node, deep)
-        };
-        match res {
-            Ok(id) => ExiPyResult::ok(wrap_node(h.doc.clone(), id)),
-            Err(e) => dom_err_from_exi(e),
-        }
-    })
-}
-
-fn find_by_id_rec(
-    doc: &crate::dom::Document<'static>,
+/// The first element below `node` whose `id` or `xml:id` is `id`.
+fn find_id(
+    doc: &ExiDocument<'static>,
     node: NodeId,
-    target: &str,
+    id: &str,
 ) -> Option<NodeId> {
-    for k in doc.children(node) {
-        if doc.kind(k) == NodeKind::Element {
-            if doc.attribute(k, "id").as_deref() == Some(target)
-                || doc
-                    .attribute(
-                        k,
-                        ("http://www.w3.org/XML/1998/namespace", "id"),
-                    )
-                    .as_deref()
-                    == Some(target)
+    doc.children(node).filter(|&k| doc.kind(k) == NodeKind::Element).find_map(
+        |k| {
+            if doc.attribute(k, "id").as_deref() == Some(id)
+                || doc.attribute(k, XML_ID).as_deref() == Some(id)
             {
                 return Some(k);
             }
-            if let Some(found) = find_by_id_rec(doc, k, target) {
-                return Some(found);
-            }
-        }
-    }
-    None
+            find_id(doc, k, id)
+        },
+    )
 }
 
-unsafe extern "C" fn doc_get_by_id(
-    handle: *mut c_void,
-    argc: usize,
-    argv: *const ExiPyVal,
-) -> ExiPyResult {
-    crate::python::ffi::guard(|| unsafe {
-        if argc != 1 || argv.is_null() {
-            return ExiPyResult::err(
-                ExiPyErr::TypeError,
-                b"getElementById() takes 1 argument\0",
-            );
-        }
-        let Some(id_str) = (&*argv).as_utf8() else {
-            return ExiPyResult::err(
-                ExiPyErr::TypeError,
-                b"elementId must be str\0",
-            );
-        };
-        let h = &*handle.cast::<DomNodeHandle>();
-        let found = {
-            let inner = h.doc.borrow();
-            find_by_id_rec(inner.doc(), h.node, id_str)
-        };
-        match found {
-            Some(n) => ExiPyResult::ok(wrap_node(h.doc.clone(), n)),
-            None => ExiPyResult::ok_none(),
-        }
-    })
+fn get_element_by_id(
+    h: &DomNodeHandle,
+    [id]: &[ExiPyVal; 1],
+) -> PyResult<Option<ExiPyVal>> {
+    let id = id.text(c"elementId must be str")?;
+    let found = find_id(&h.tree(), h.node, id);
+    Ok(found.map(|n| h.wrap(n)))
 }
 
-pub(crate) fn load_grammar_set(
+/// Reads a schema argument: `.exig`, or XSD text when it starts with
+/// `<`.
+pub(super) fn load_grammar_set(
     schema: Option<&[u8]>,
-) -> Result<GrammarSet, crate::Error> {
+) -> crate::Result<GrammarSet> {
     match schema {
         None => Ok(GrammarSet::schemaless()),
-        Some(bytes) => {
-            if bytes.starts_with(b"EXIG")
-                || !bytes.trim_ascii_start().starts_with(b"<")
-            {
-                GrammarSet::from_exig(bytes)
-            } else {
-                GrammarSet::from_xsd(bytes)
-            }
+        Some(xsd) if xsd.trim_ascii_start().starts_with(b"<") => {
+            GrammarSet::from_xsd(xsd)
         }
+        Some(exig) => GrammarSet::from_exig(exig),
     }
 }
 
-unsafe extern "C" fn doc_toexi(
-    handle: *mut c_void,
-    argc: usize,
-    argv: *const ExiPyVal,
-) -> ExiPyResult {
-    crate::python::ffi::guard(|| unsafe {
-        let args = if argc > 0 && !argv.is_null() {
-            core::slice::from_raw_parts(argv, argc)
-        } else {
-            &[]
-        };
-        let schema = if !args.is_empty()
-            && args[0].tag != ExiPyValTag::None
-            && args[0].tag != ExiPyValTag::Unset
-        {
-            args[0].as_bytes()
-        } else {
-            None
-        };
-        let strict = if args.len() >= 2 && args[1].tag != ExiPyValTag::Unset {
-            match args[1].tag {
-                ExiPyValTag::Bool | ExiPyValTag::Int => args[1].int_val != 0,
-                _ => {
-                    return ExiPyResult::err(
-                        ExiPyErr::TypeError,
-                        b"strict must be bool\0",
-                    );
-                }
-            }
-        } else {
-            false
-        };
-        let coding_str =
-            if args.len() >= 3 && args[2].tag != ExiPyValTag::Unset {
-                args[2].as_utf8().unwrap_or("bit-packed")
-            } else {
-                "bit-packed"
-            };
-        let coding = match coding_str {
-            "bit-packed" | "bit_packed" => Coding::BitPacked,
-            "byte-aligned" | "byte_aligned" => Coding::ByteAligned,
-            _ => {
-                return ExiPyResult::err(
-                    ExiPyErr::ValueError,
-                    b"coding must be 'bit-packed' or 'byte-aligned'\0",
-                );
-            }
-        };
+fn toexi(
+    h: &DomNodeHandle,
+    [schema, strict, coding]: &[ExiPyVal; 3],
+) -> PyResult {
+    let schema = schema.given().and_then(ExiPyVal::as_bytes);
+    let strict = strict.flag(c"strict must be bool")?;
+    let coding = match coding.as_utf8().unwrap_or("bit-packed") {
+        "bit-packed" | "bit_packed" => Coding::BitPacked,
+        "byte-aligned" | "byte_aligned" => Coding::ByteAligned,
+        _ => {
+            return Err(PyError::new(
+                ExiPyErr::ValueError,
+                c"coding must be 'bit-packed' or 'byte-aligned'",
+            ));
+        }
+    };
+    let set = load_grammar_set(schema)?;
+    let doc = h.tree();
+    let grammars = set.attach(doc.strings())?;
+    let options = Options::builder().coding(coding).strict(strict).build()?;
+    let config = WriterConfig::new(options, &grammars);
+    let mut w = Writer::new(Vec::new(), config)?;
+    doc.write(&mut w)?;
+    Ok(ExiPyVal::bytes(w.into_sink()))
+}
 
-        let set = match load_grammar_set(schema) {
-            Ok(s) => s,
-            Err(e) => return dom_err_from_exi(e),
-        };
-        let h = &*handle.cast::<DomNodeHandle>();
-        let inner = h.doc.borrow();
-        let grammars = match set.attach(inner.doc().strings()) {
-            Ok(g) => g,
-            Err(e) => return dom_err_from_exi(e),
-        };
-        let mut ob = Options::builder().coding(coding);
-        if strict {
-            ob = ob.strict(true);
-        }
-        let opts = match ob.build() {
-            Ok(o) => o,
-            Err(e) => return dom_err_from_exi(e),
-        };
-        let mut w = match Writer::new(
-            Vec::new(),
-            WriterConfig::new(opts, &grammars),
-        ) {
-            Ok(w) => w,
-            Err(e) => return dom_err_from_exi(e),
-        };
-        if let Err(e) = inner.doc().write(&mut w) {
-            return dom_err_from_exi(e);
-        }
-        let out = w.into_sink();
-        let mut manual = core::mem::ManuallyDrop::new(out);
-        ExiPyResult::ok(ExiPyVal {
-            tag: ExiPyValTag::Bytes,
-            int_val: 0,
-            ptr: manual.as_mut_ptr().cast::<c_void>(),
-            len: manual.len(),
-            cap: manual.capacity(),
-            type_def: ptr::null(),
-        })
+fn doctype(h: &DomNodeHandle) -> Option<ExiPyVal> {
+    Node::linked(h, |d, n| {
+        d.children(n).find(|&k| d.kind(k) == NodeKind::Doctype)
     })
 }
 
-unsafe extern "C" fn doc_elem_get(handle: *const c_void) -> ExiPyResult {
-    crate::python::ffi::guard(|| unsafe {
-        let h = &*handle.cast::<DomNodeHandle>();
-        match h.doc.borrow().doc().root() {
-            Some(id) => ExiPyResult::ok(wrap_node(h.doc.clone(), id)),
-            None => ExiPyResult::ok_none(),
-        }
-    })
-}
+static METHODS: &[ExiPyMethodDef] = methods! {
+    "createElement"(1) => create_element, CREATE_ELEM_DOC;
+    "createElementNS"(2) => create_element_ns, CREATE_ELEM_NS_DOC;
+    "createTextNode"(1) => create_text_node, CREATE_TEXT_DOC;
+    "createComment"(1) => create_comment, CREATE_COMMENT_DOC;
+    "createProcessingInstruction"(2) => create_pi, CREATE_PI_DOC;
+    "createAttribute"(1) => create_attribute, CREATE_ATTR_DOC;
+    "createAttributeNS"(2) => create_attribute_ns, CREATE_ATTR_NS_DOC;
+    "createDocumentFragment"(0) => create_fragment, CREATE_FRAG_DOC;
+    "importNode"["node", "deep"] => import_node, IMPORT_NODE_DOC;
+    "getElementsByTagName"(1) => get_elements_by_tag_name, GET_ELEMS_DOC;
+    "getElementsByTagNameNS"(2) => get_elements_by_tag_name_ns, GET_ELEMS_NS_DOC;
+    "getElementById"(1) => get_element_by_id, GET_BY_ID_DOC;
+    "toexi"["schema", "strict", "coding"] => toexi, TOEXI_DOC;
+};
 
-unsafe extern "C" fn doc_doctype_get(handle: *const c_void) -> ExiPyResult {
-    crate::python::ffi::guard(|| unsafe {
-        let h = &*handle.cast::<DomNodeHandle>();
-        let found = {
-            let inner = h.doc.borrow();
-            let d = inner.doc();
-            d.children(h.node).find(|&k| d.kind(k) == NodeKind::Doctype)
-        };
-        match found {
-            Some(id) => ExiPyResult::ok(wrap_node(h.doc.clone(), id)),
-            None => ExiPyResult::ok_none(),
-        }
-    })
-}
-
-unsafe extern "C" fn doc_impl_get(_handle: *const c_void) -> ExiPyResult {
-    let ptr = alloc::boxed::Box::into_raw(alloc::boxed::Box::new(0u8));
-    ExiPyResult::ok(ExiPyVal::obj(
-        ptr.cast::<c_void>(),
-        &DOMImplementation::TYPE_DEF,
-    ))
-}
-
-static METHODS: &[ExiPyMethodDef] = &[
-    ExiPyMethodDef::new(b"createElement\0", CREATE_ELEM_DOC, doc_create_elem),
-    ExiPyMethodDef::new(
-        b"createElementNS\0",
-        CREATE_ELEM_NS_DOC,
-        doc_create_elem_ns,
-    ),
-    ExiPyMethodDef::new(b"createTextNode\0", CREATE_TEXT_DOC, doc_create_text),
-    ExiPyMethodDef::new(
-        b"createComment\0",
-        CREATE_COMMENT_DOC,
-        doc_create_comment,
-    ),
-    ExiPyMethodDef::new(
-        b"createProcessingInstruction\0",
-        CREATE_PI_DOC,
-        doc_create_pi,
-    ),
-    ExiPyMethodDef::new(
-        b"createAttribute\0",
-        CREATE_ATTR_DOC,
-        doc_create_attr,
-    ),
-    ExiPyMethodDef::new(
-        b"createAttributeNS\0",
-        CREATE_ATTR_NS_DOC,
-        doc_create_attr_ns,
-    ),
-    ExiPyMethodDef::new(
-        b"createDocumentFragment\0",
-        CREATE_FRAG_DOC,
-        doc_create_frag,
-    ),
-    ExiPyMethodDef::with_kwargs(
-        b"importNode\0",
-        IMPORT_NODE_DOC,
-        doc_import_node,
-        KW_IMPORT,
-    ),
-    ExiPyMethodDef::new(
-        b"getElementsByTagName\0",
-        GET_ELEMS_DOC,
-        elem_get_by_tag,
-    ),
-    ExiPyMethodDef::new(
-        b"getElementsByTagNameNS\0",
-        GET_ELEMS_NS_DOC,
-        elem_get_by_tag_ns,
-    ),
-    ExiPyMethodDef::new(b"getElementById\0", GET_BY_ID_DOC, doc_get_by_id),
-    ExiPyMethodDef::with_kwargs(b"toexi\0", TOEXI_DOC, doc_toexi, KW_TOEXI),
-    ExiPyMethodDef::SENTINEL,
-];
-
-static PROPS: &[ExiPyPropDef] = &[
-    ExiPyPropDef {
-        name: c"documentElement".as_ptr(),
-        doc: c"The root Element of the document, or None.".as_ptr(),
-        get: Some(doc_elem_get),
-        set: None,
-    },
-    ExiPyPropDef {
-        name: c"doctype".as_ptr(),
-        doc: c"The DocumentType node, or None.".as_ptr(),
-        get: Some(doc_doctype_get),
-        set: None,
-    },
-    ExiPyPropDef {
-        name: c"implementation".as_ptr(),
-        doc: c"The DOMImplementation object for this document.".as_ptr(),
-        get: Some(doc_impl_get),
-        set: None,
-    },
-    ExiPyPropDef::SENTINEL,
-];
+static PROPS: &[ExiPyPropDef] = props! {
+    "documentElement" => [|h| Node::linked(h, |d, _| d.root())],
+        c"The root Element of the document, or None.";
+    "doctype" => [doctype], c"The DocumentType node, or None.";
+    "implementation" => [|()| DOMImplementation::implementation()],
+        c"The DOMImplementation object for this document.";
+};
 
 /// Type descriptor for `exi.dom.Document`.
 pub static TYPE_DEF: ExiPyTypeDef = ExiPyTypeDef {
-    name: c"Document".as_ptr(),
-    full_name: c"exi.dom.Document".as_ptr(),
-    doc: DOC.as_ptr().cast::<c_char>(),
-    accepts_stream: false,
-    new_fn: Some(doc_new),
-    free_fn: Some(node_free),
-    str_fn: Some(node_str),
-    len_fn: None,
-    contains_fn: None,
-    getitem_fn: None,
-    setitem_fn: None,
+    new_fn: constructor!("Document"(0) => new),
     methods: METHODS.as_ptr(),
     props: PROPS.as_ptr(),
-    base_type: &Node::TYPE_DEF,
-    is_exception: false,
-    basetype: true,
-    init_fn: None,
-    new_kw_names: ptr::null(),
+    ..Node::subtype(c"Document", c"exi.dom.Document", DOC)
 };

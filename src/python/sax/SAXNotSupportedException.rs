@@ -1,43 +1,24 @@
-use core::ffi::c_char;
-use core::ptr;
+use core::ffi::CStr;
 
-use crate::python::ffi::{ExiPyMethodDef, ExiPyPropDef, ExiPyTypeDef};
+use crate::python::ffi::ExiPyTypeDef;
 
 use super::SAXException;
 
-static DOC: &[u8] = b"\
-SAXNotSupportedException(msg, exception=None)\n\
-\n\
-Exception class for an unsupported operation.\n\
-\n\
-    >>> import exi.sax\n\
-    >>> e = exi.sax.SAXNotSupportedException('not supported')\n\
-    >>> isinstance(e, exi.sax.SAXException)\n\
-    True\n\
-    >>> e.getMessage()\n\
-    'not supported'\n\0";
+static DOC: &CStr = c"SAXNotSupportedException(msg, exception=None)
 
-static METHODS: &[ExiPyMethodDef] = &[ExiPyMethodDef::SENTINEL];
-static PROPS: &[ExiPyPropDef] = &[ExiPyPropDef::SENTINEL];
+Exception class for an unsupported operation.
+
+>>> import exi.sax
+>>> e = exi.sax.SAXNotSupportedException('not supported')
+>>> isinstance(e, exi.sax.SAXException)
+True
+>>> e.getMessage()
+'not supported'
+";
 
 /// Type descriptor for `exi.sax.SAXNotSupportedException`.
-pub static TYPE_DEF: ExiPyTypeDef = ExiPyTypeDef {
-    name: c"SAXNotSupportedException".as_ptr(),
-    full_name: c"exi.sax.SAXNotSupportedException".as_ptr(),
-    doc: DOC.as_ptr().cast::<c_char>(),
-    accepts_stream: false,
-    new_fn: None,
-    free_fn: None,
-    str_fn: None,
-    len_fn: None,
-    contains_fn: None,
-    getitem_fn: None,
-    setitem_fn: None,
-    methods: METHODS.as_ptr(),
-    props: PROPS.as_ptr(),
-    base_type: &SAXException::TYPE_DEF,
-    is_exception: true,
-    basetype: true,
-    init_fn: Some(SAXException::sax_exception_init),
-    new_kw_names: ptr::null(),
-};
+pub static TYPE_DEF: ExiPyTypeDef = SAXException::subclass(
+    c"SAXNotSupportedException",
+    c"exi.sax.SAXNotSupportedException",
+    DOC,
+);

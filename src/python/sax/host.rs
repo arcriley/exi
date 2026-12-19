@@ -1,12 +1,28 @@
-use alloc::string::String;
-use core::ffi::{c_char, c_void};
-use core::ptr;
+//! Calls into Python: attributes, methods, dicts and exceptions.
 
-use crate::python::ffi::ExiPyStr;
-use crate::python::ffi::{
-    ExiPyDictIterFn, ExiPyErr, ExiPyResult, ExiPyTypeDef, ExiPyVal,
-    ExiPyValTag, host_ops,
-};
+use core::ffi::{CStr, c_void};
+use core::mem::ManuallyDrop;
+
+use crate::python::call::{cstr, guard};
+use crate::python::ffi::{ExiPyTypeDef, host_ops};
+use crate::python::value::{ExiPyVal, ExiPyValTag, PyError, PyResult};
+
+/// Calls the host operation `$op`, or returns `RuntimeError`.
+macro_rules! host {
+    ($op:ident($($arg:expr),*)) => {{
+        let Some(ops) = host_ops() else {
+            return Err(PyError::runtime(c"host ops not registered"));
+        };
+        let Some(op) = ops.$op else {
+            return Err(PyError::runtime(const {
+                cstr(concat!(stringify!($op), " not available\0"))
+            }));
+        };
+        // SAFETY: the adapter registered `op`, and the pointers come
+        // from a `HostRef` or the adapter.
+        unsafe { op($($arg),*) }.into_result()
+    }};
+}
 
 /// Owned reference to a host Python/MicroPython object (`PyObject*`).
 pub struct HostRef {
@@ -15,35 +31,23 @@ pub struct HostRef {
 
 impl HostRef {
     /// Wraps a borrowed host pointer, incrementing its reference count.
-    pub fn from_borrowed(ptr: *mut c_void) -> Option<Self> {
+    fn from_borrowed(ptr: *mut c_void) -> Option<Self> {
         if ptr.is_null() {
             return None;
         }
-        let ops = host_ops()?;
-        let incref = ops.incref?;
-        let p = unsafe { incref(ptr) };
-        if p.is_null() { None } else { Some(Self { ptr: p }) }
+        let ptr = unsafe { (host_ops()?.incref?)(ptr) };
+        (!ptr.is_null()).then_some(Self { ptr })
     }
 
-    /// Wraps an already-owned host pointer (transfers ownership without
-    /// incref).
-    pub fn from_owned(ptr: *mut c_void) -> Option<Self> {
-        if ptr.is_null() { None } else { Some(Self { ptr }) }
-    }
-
-    /// Extracts a `HostRef` from a `ExiPyVal` (`PyObj` or `Obj`).
+    /// Extracts a `HostRef` from a `ExiPyVal` (`PyObj` or `Obj`),
+    /// taking the reference if the value owns one.
     pub fn from_val(val: &ExiPyVal) -> Option<Self> {
         match val.tag {
-            ExiPyValTag::PyObj if !val.ptr.is_null() => {
-                if val.cap != 0 {
-                    Self::from_owned(val.ptr)
-                } else {
-                    Self::from_borrowed(val.ptr)
-                }
+            ExiPyValTag::PyObj if val.cap != 0 && !val.ptr.is_null() => {
+                Some(Self { ptr: val.ptr })
             }
-            ExiPyValTag::Obj if val.len != 0 => {
-                Self::from_borrowed(val.len as *mut c_void)
-            }
+            ExiPyValTag::PyObj => Self::from_borrowed(val.ptr),
+            ExiPyValTag::Obj => Self::from_borrowed(val.len as *mut c_void),
             _ => None,
         }
     }
@@ -57,16 +61,18 @@ impl HostRef {
     pub fn as_val(&self) -> ExiPyVal {
         ExiPyVal::pyobj(self.ptr, false)
     }
+}
 
-    /// Returns an owned `ExiPyVal` (incref'd) for returning to Python.
-    pub fn to_owned_val(&self) -> ExiPyVal {
-        if let Some(ops) = host_ops() {
-            if let Some(incref) = ops.incref {
-                let p = unsafe { incref(self.ptr) };
-                return ExiPyVal::pyobj(p, true);
-            }
-        }
-        ExiPyVal::none()
+/// Gives the reference to whoever takes the value.
+impl From<HostRef> for ExiPyVal {
+    fn from(r: HostRef) -> Self {
+        Self::pyobj(ManuallyDrop::new(r).ptr, true)
+    }
+}
+
+impl From<&HostRef> for ExiPyVal {
+    fn from(r: &HostRef) -> Self {
+        r.clone().into()
     }
 }
 
@@ -78,270 +84,121 @@ impl Clone for HostRef {
 
 impl Drop for HostRef {
     fn drop(&mut self) {
-        if !self.ptr.is_null() {
-            if let Some(ops) = host_ops() {
-                if let Some(decref) = ops.decref {
-                    unsafe { decref(self.ptr) };
-                }
-            }
-            self.ptr = ptr::null_mut();
+        if let Some(decref) = host_ops().and_then(|ops| ops.decref) {
+            unsafe { decref(self.ptr) };
         }
     }
 }
 
-/// Converts a Rust `String` into an owned `ExiPyVal` (`Str`).
-pub fn string_to_val(s: String) -> ExiPyVal {
-    ExiPyVal::from_str(ExiPyStr::from_string(s))
+/// Calls a method on a host object. The result owns its reference.
+pub fn call_method(obj: &HostRef, name: &CStr, args: &[ExiPyVal]) -> PyResult {
+    host!(call_method(obj.ptr, name.as_ptr(), args.len(), args.as_ptr()))
 }
 
-/// Converts a `&str` into an owned `ExiPyVal` (`Str`).
-pub fn str_to_val(s: &str) -> ExiPyVal {
-    string_to_val(String::from(s))
+/// Calls a method on a host object and drops its result.
+pub fn notify(obj: &HostRef, name: &CStr, args: &[ExiPyVal]) -> PyResult<()> {
+    call_method(obj, name, args).map(|val| drop(HostRef::from_val(&val)))
 }
 
-/// Calls a method on a host object. `name` must be NUL-terminated.
-pub fn call_method(
-    obj: *mut c_void,
-    name: &'static [u8],
-    args: &[ExiPyVal],
-) -> ExiPyResult {
-    let Some(ops) = host_ops() else {
-        return ExiPyResult::err(
-            ExiPyErr::RuntimeError,
-            b"host ops not registered\0",
-        );
-    };
-    let Some(f) = ops.call_method else {
-        return ExiPyResult::err(
-            ExiPyErr::RuntimeError,
-            b"call_method not available\0",
-        );
-    };
-    unsafe {
-        f(obj, name.as_ptr().cast::<c_char>(), args.len(), args.as_ptr())
+/// Checks if a host object has an attribute.
+pub fn has_attr(obj: *mut c_void, name: &CStr) -> bool {
+    host_ops()
+        .and_then(|ops| ops.has_attr)
+        .is_some_and(|f| unsafe { f(obj, name.as_ptr()) })
+}
+
+/// Gets an attribute from a host object. The result owns its reference.
+pub fn get_attr(obj: *mut c_void, name: &CStr) -> PyResult {
+    host!(get_attr(obj, name.as_ptr()))
+}
+
+/// Sets an attribute on a host object, taking the reference if `val`
+/// owns one.
+pub fn set_attr(obj: *mut c_void, name: &CStr, val: &ExiPyVal) -> PyResult {
+    host!(set_attr(obj, name.as_ptr(), val))
+}
+
+/// `str(exc)`: the message its constructor stored, if it ran.
+pub fn message(exc: *mut c_void) -> PyResult {
+    if has_attr(exc, c"_msg") {
+        return get_attr(exc, c"_msg");
     }
+    Ok(ExiPyVal::static_str(""))
 }
 
-/// Checks if a host object has an attribute. `name` must be
-/// NUL-terminated.
-pub fn has_attr(obj: *mut c_void, name: &'static [u8]) -> bool {
-    let Some(ops) = host_ops() else {
-        return false;
-    };
-    let Some(f) = ops.has_attr else {
-        return false;
-    };
-    unsafe { f(obj, name.as_ptr().cast::<c_char>()) }
+/// Creates a Python `dict` of `items`.
+pub fn dict<K: Into<ExiPyVal>, V: Into<ExiPyVal>>(
+    items: impl IntoIterator<Item = (K, V)>,
+) -> PyResult<HostRef> {
+    let dict = host!(new_dict())?;
+    let dict = HostRef::from_val(&dict)
+        .ok_or(PyError::runtime(c"failed to create dict"))?;
+    for (key, val) in items {
+        dict_set(&dict, &key.into(), &val.into())?;
+    }
+    Ok(dict)
 }
 
-/// Gets an attribute from a host object. `name` must be NUL-terminated.
-pub fn get_attr(obj: *mut c_void, name: &'static [u8]) -> ExiPyResult {
-    let Some(ops) = host_ops() else {
-        return ExiPyResult::err(
-            ExiPyErr::RuntimeError,
-            b"host ops not registered\0",
-        );
-    };
-    let Some(f) = ops.get_attr else {
-        return ExiPyResult::err(
-            ExiPyErr::RuntimeError,
-            b"get_attr not available\0",
-        );
-    };
-    unsafe { f(obj, name.as_ptr().cast::<c_char>()) }
+fn dict_set(dict: &HostRef, key: &ExiPyVal, val: &ExiPyVal) -> PyResult {
+    host!(dict_set(dict.ptr, key, val))
 }
 
-/// Sets an attribute on a host object. `name` must be NUL-terminated.
-pub fn set_attr(
-    obj: *mut c_void,
-    name: &'static [u8],
-    val: &ExiPyVal,
-) -> ExiPyResult {
-    let Some(ops) = host_ops() else {
-        return ExiPyResult::err(
-            ExiPyErr::RuntimeError,
-            b"host ops not registered\0",
-        );
-    };
-    let Some(f) = ops.set_attr else {
-        return ExiPyResult::err(
-            ExiPyErr::RuntimeError,
-            b"set_attr not available\0",
-        );
-    };
-    unsafe { f(obj, name.as_ptr().cast::<c_char>(), val) }
-}
-
-/// Creates a new empty Python `dict`.
-pub fn new_dict() -> ExiPyResult {
-    let Some(ops) = host_ops() else {
-        return ExiPyResult::err(
-            ExiPyErr::RuntimeError,
-            b"host ops not registered\0",
-        );
-    };
-    let Some(f) = ops.new_dict else {
-        return ExiPyResult::err(
-            ExiPyErr::RuntimeError,
-            b"new_dict not available\0",
-        );
-    };
-    unsafe { f() }
-}
-
-/// Sets `dict[key] = val`.
-pub fn dict_set(
-    dict: *mut c_void,
-    key: &ExiPyVal,
-    val: &ExiPyVal,
-) -> ExiPyResult {
-    let Some(ops) = host_ops() else {
-        return ExiPyResult::err(
-            ExiPyErr::RuntimeError,
-            b"host ops not registered\0",
-        );
-    };
-    let Some(f) = ops.dict_set else {
-        return ExiPyResult::err(
-            ExiPyErr::RuntimeError,
-            b"dict_set not available\0",
-        );
-    };
-    unsafe { f(dict, key, val) }
-}
-
-/// Iterates over a Python `dict`.
-pub fn dict_foreach(
-    dict: *mut c_void,
-    cb: ExiPyDictIterFn,
-    ctx: *mut c_void,
-) -> ExiPyResult {
-    let Some(ops) = host_ops() else {
-        return ExiPyResult::err(
-            ExiPyErr::RuntimeError,
-            b"host ops not registered\0",
-        );
-    };
-    let Some(f) = ops.dict_foreach else {
-        return ExiPyResult::err(
-            ExiPyErr::RuntimeError,
-            b"dict_foreach not available\0",
-        );
-    };
-    unsafe { f(dict, cb, ctx) }
+/// Calls `f` with each key and value of a Python `dict` until it
+/// returns false. Anything else is a `TypeError`.
+pub fn dict_foreach<F: FnMut(&ExiPyVal, &ExiPyVal) -> bool>(
+    dict: &HostRef,
+    mut f: F,
+) -> PyResult {
+    unsafe extern "C" fn each<F: FnMut(&ExiPyVal, &ExiPyVal) -> bool>(
+        f: *mut c_void,
+        key: *const ExiPyVal,
+        val: *const ExiPyVal,
+    ) -> bool {
+        guard(|| unsafe { (*f.cast::<F>())(&*key, &*val) })
+    }
+    host!(dict_foreach(dict.ptr, each::<F>, (&raw mut f).cast()))
 }
 
 /// Creates a 2-tuple `(a, b)`.
-pub fn new_tuple2(a: &ExiPyVal, b: &ExiPyVal) -> ExiPyResult {
-    let Some(ops) = host_ops() else {
-        return ExiPyResult::err(
-            ExiPyErr::RuntimeError,
-            b"host ops not registered\0",
-        );
-    };
-    let Some(f) = ops.new_tuple2 else {
-        return ExiPyResult::err(
-            ExiPyErr::RuntimeError,
-            b"new_tuple2 not available\0",
-        );
-    };
-    unsafe { f(a, b) }
+pub fn new_tuple2(a: ExiPyVal, b: ExiPyVal) -> PyResult<HostRef> {
+    let tuple = host!(new_tuple2(&a, &b))?;
+    HostRef::from_val(&tuple)
+        .ok_or(PyError::runtime(c"failed to create tuple"))
 }
 
-/// Extracts `(a, b)` from a 2-tuple host object.
-pub fn tuple2_parts(obj: *mut c_void) -> Option<(ExiPyVal, ExiPyVal)> {
-    let ops = host_ops()?;
-    let f = ops.tuple2_parts?;
-    let mut a = ExiPyVal::none();
-    let mut b = ExiPyVal::none();
-    if unsafe { f(obj, &mut a, &mut b) } { Some((a, b)) } else { None }
+/// Extracts `(a, b)` from a value that is a Python 2-tuple.
+pub fn tuple2_parts(val: &ExiPyVal) -> Option<(ExiPyVal, ExiPyVal)> {
+    if val.tag != ExiPyValTag::PyObj || val.ptr.is_null() {
+        return None;
+    }
+    let parts = host_ops()?.tuple2_parts?;
+    let (mut a, mut b) = (ExiPyVal::NONE, ExiPyVal::NONE);
+    unsafe { parts(val.ptr, &mut a, &mut b) }.then_some((a, b))
 }
 
 /// Returns `sys.stdout`.
-pub fn get_stdout() -> ExiPyResult {
-    let Some(ops) = host_ops() else {
-        return ExiPyResult::err(
-            ExiPyErr::RuntimeError,
-            b"host ops not registered\0",
-        );
-    };
-    let Some(f) = ops.get_stdout else {
-        return ExiPyResult::err(
-            ExiPyErr::RuntimeError,
-            b"get_stdout not available\0",
-        );
-    };
-    unsafe { f() }
+pub fn get_stdout() -> PyResult<HostRef> {
+    let out = host!(get_stdout())?;
+    HostRef::from_val(&out).ok_or(PyError::runtime(c"sys.stdout unavailable"))
 }
 
-/// Raises a host exception object.
-pub fn raise_obj(obj: *mut c_void) -> ExiPyResult {
-    let Some(ops) = host_ops() else {
-        return ExiPyResult::err(
-            ExiPyErr::RuntimeError,
-            b"host ops not registered\0",
-        );
-    };
-    let Some(f) = ops.raise_obj else {
-        return ExiPyResult::err(
-            ExiPyErr::RuntimeError,
-            b"raise_obj not available\0",
-        );
-    };
-    unsafe { f(obj) }
+/// Makes a Python exception object the one a call ends with.
+pub fn raise_obj(exc: *mut c_void) -> PyError {
+    let raise = || host!(raise_obj(exc));
+    raise().err().unwrap_or(PyError::runtime(c"exception not raised"))
 }
 
 /// Instantiates a registered exception type.
 pub fn new_exception(
     type_def: &'static ExiPyTypeDef,
     args: &[ExiPyVal],
-) -> ExiPyResult {
-    let Some(ops) = host_ops() else {
-        return ExiPyResult::err(
-            ExiPyErr::RuntimeError,
-            b"host ops not registered\0",
-        );
-    };
-    let Some(f) = ops.new_exception else {
-        return ExiPyResult::err(
-            ExiPyErr::RuntimeError,
-            b"new_exception not available\0",
-        );
-    };
-    unsafe { f(type_def, args.len(), args.as_ptr()) }
+) -> PyResult {
+    host!(new_exception(type_def, args.len(), args.as_ptr()))
 }
 
-/// Extracts a borrowed `Str` or `Bytes` `ExiPyVal` from a host
-/// `str`/`bytes` object.
-pub fn as_bytes_val(obj: *mut c_void) -> Option<ExiPyVal> {
-    let ops = host_ops()?;
-    let f = ops.as_bytes?;
-    let mut out = ExiPyVal::none();
-    if unsafe { f(obj, &mut out) } { Some(out) } else { None }
-}
-
-/// Drops a `ExiPyResult`'s owned `PyObj` if present (ignoring return
-/// value).
-pub fn discard_result(res: ExiPyResult) -> ExiPyResult {
-    if res.err != ExiPyErr::Ok {
-        return res;
-    }
-    if res.val.tag == ExiPyValTag::PyObj
-        && res.val.cap != 0
-        && !res.val.ptr.is_null()
-    {
-        drop(HostRef::from_owned(res.val.ptr));
-    } else if res.val.tag == ExiPyValTag::Str
-        && res.val.cap > 0
-        && !res.val.ptr.is_null()
-    {
-        unsafe {
-            crate::python::ffi::exi_py_str_free(ExiPyStr {
-                ptr: res.val.ptr.cast::<u8>(),
-                len: res.val.len,
-                cap: res.val.cap,
-            });
-        }
-    }
-    ExiPyResult::ok_none()
+/// Borrows the text or bytes of a host `str` or `bytes` object.
+pub fn as_bytes_val(obj: &HostRef) -> Option<ExiPyVal> {
+    let as_bytes = host_ops()?.as_bytes?;
+    let mut out = ExiPyVal::NONE;
+    unsafe { as_bytes(obj.ptr, &mut out) }.then_some(out)
 }

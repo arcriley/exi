@@ -1,11 +1,8 @@
-use core::ffi::{c_char, c_void};
-use core::ptr;
+use core::ffi::{CStr, c_void};
 
-use crate::python::ffi::{
-    ExiPyErr, ExiPyKwName, ExiPyMethodDef, ExiPyPropDef, ExiPyResult,
-    ExiPyTypeDef, ExiPyVal, ExiPyValTag,
-};
-use crate::python::sax::host::{get_attr, set_attr};
+use crate::python::ffi::ExiPyTypeDef;
+use crate::python::sax::host::{message, set_attr};
+use crate::python::value::{ExiPyVal, PyResult};
 
 pub const INDEX_SIZE_ERR: isize = 1;
 pub const HIERARCHY_REQUEST_ERR: isize = 3;
@@ -19,214 +16,100 @@ pub const SYNTAX_ERR: isize = 12;
 pub const NAMESPACE_ERR: isize = 14;
 pub const VALIDATION_ERR: isize = 16;
 
-static DOC: &[u8] = b"\
-DOMException(msg='', code=0)\n\
-\n\
-Base class for all DOM exceptions.\n\
-\n\
-    >>> import exi.dom\n\
-    >>> e = exi.dom.DOMException('bad node', exi.dom.NOT_FOUND_ERR)\n\
-    >>> e.code\n\
-    8\n\
-    >>> str(e)\n\
-    'bad node'\n\0";
+static DOC: &CStr = c"DOMException(msg='', code=0)
 
-static KW_NAMES: &[ExiPyKwName] = &[
-    ExiPyKwName::from_bytes(b"msg\0"),
-    ExiPyKwName::from_bytes(b"code\0"),
-    ExiPyKwName::NULL,
-];
+Base class for all DOM exceptions.
 
-unsafe extern "C" fn dom_exc_init(
-    handle: *mut c_void,
-    argc: usize,
-    argv: *const ExiPyVal,
-) -> ExiPyResult {
-    crate::python::ffi::guard(|| unsafe {
-        let args = if argc > 0 && !argv.is_null() {
-            core::slice::from_raw_parts(argv, argc)
-        } else {
-            &[]
-        };
-        let msg = if !args.is_empty() && args[0].tag != ExiPyValTag::Unset {
-            args[0]
-        } else {
-            ExiPyVal::static_str("")
-        };
-        let code = if args.len() >= 2 && args[1].tag != ExiPyValTag::Unset {
-            args[1]
-        } else {
-            ExiPyVal::int(0)
-        };
-        let r = set_attr(handle, b"_msg\0", &msg);
-        if r.err != ExiPyErr::Ok {
-            return r;
-        }
-        set_attr(handle, b"code\0", &code)
-    })
+>>> import exi.dom
+>>> e = exi.dom.DOMException('bad node', exi.dom.NOT_FOUND_ERR)
+>>> e.code
+8
+>>> str(e)
+'bad node'
+";
+
+/// Stores the message and the code that the Python object shows.
+fn init(exc: *mut c_void, msg: &ExiPyVal, code: ExiPyVal) -> PyResult {
+    let msg = msg.set().copied().unwrap_or(ExiPyVal::static_str(""));
+    set_attr(exc, c"_msg", &msg)?;
+    set_attr(exc, c"code", &code)
 }
 
-unsafe extern "C" fn dom_exc_str(handle: *const c_void) -> ExiPyResult {
-    let r = get_attr(handle.cast_mut(), b"_msg\0");
-    if r.err != ExiPyErr::Ok {
-        return ExiPyResult::ok(ExiPyVal::static_str(""));
+/// What `DOMException` and its subclasses share.
+const fn exception(
+    name: &'static CStr,
+    full_name: &'static CStr,
+    doc: &'static CStr,
+) -> ExiPyTypeDef {
+    ExiPyTypeDef {
+        str_fn: getter!(message),
+        is_exception: true,
+        ..ExiPyTypeDef::new(name, full_name, doc)
     }
-    r
 }
-
-static METHODS: &[ExiPyMethodDef] = &[ExiPyMethodDef::SENTINEL];
-static PROPS: &[ExiPyPropDef] = &[ExiPyPropDef::SENTINEL];
 
 /// Type descriptor for `exi.dom.DOMException`.
 pub static TYPE_DEF: ExiPyTypeDef = ExiPyTypeDef {
-    name: c"DOMException".as_ptr(),
-    full_name: c"exi.dom.DOMException".as_ptr(),
-    doc: DOC.as_ptr().cast::<c_char>(),
-    accepts_stream: false,
-    new_fn: None,
-    free_fn: None,
-    str_fn: Some(dom_exc_str),
-    len_fn: None,
-    contains_fn: None,
-    getitem_fn: None,
-    setitem_fn: None,
-    methods: METHODS.as_ptr(),
-    props: PROPS.as_ptr(),
-    base_type: ptr::null(),
-    is_exception: true,
-    basetype: true,
-    init_fn: Some(dom_exc_init),
-    new_kw_names: KW_NAMES.as_ptr(),
+    init_fn: Some(
+        method!("DOMException"["msg", "code"] => |exc, [msg, code]| {
+            init(exc, msg, code.set().copied().unwrap_or(ExiPyVal::int(0)))
+        }),
+    ),
+    new_kw_names: keywords!("msg", "code"),
+    ..exception(c"DOMException", c"exi.dom.DOMException", DOC)
 };
 
-macro_rules! dom_exc_sub {
-    ($mod_name:ident, $name:expr, $full_name:expr, $doc:expr, $code:expr) => {
-        pub mod $mod_name {
+/// The subclasses: name, code, what raises it, and the message and code
+/// number in its example.
+macro_rules! subclasses {
+    ($($name:ident = $code:ident, $doc:literal, $msg:literal, $n:literal;)*) => {
+        $(pub mod $name {
             use super::*;
-            static SUB_DOC: &[u8] = $doc;
-            unsafe extern "C" fn sub_init(
-                handle: *mut c_void,
-                argc: usize,
-                argv: *const ExiPyVal,
-            ) -> ExiPyResult {
-                crate::python::ffi::guard(|| unsafe {
-                    let args = if argc > 0 && !argv.is_null() {
-                        core::slice::from_raw_parts(argv, argc)
-                    } else {
-                        &[]
-                    };
-                    let msg = if !args.is_empty()
-                        && args[0].tag != ExiPyValTag::Unset
-                    {
-                        args[0]
-                    } else {
-                        ExiPyVal::static_str("")
-                    };
-                    let r = set_attr(handle, b"_msg\0", &msg);
-                    if r.err != ExiPyErr::Ok {
-                        return r;
-                    }
-                    set_attr(handle, b"code\0", &ExiPyVal::int($code))
-                })
-            }
+            use crate::python::call::cstr;
+
             pub static TYPE_DEF: ExiPyTypeDef = ExiPyTypeDef {
-                name: $name.as_ptr().cast::<c_char>(),
-                full_name: $full_name.as_ptr().cast::<c_char>(),
-                doc: SUB_DOC.as_ptr().cast::<c_char>(),
-                accepts_stream: false,
-                new_fn: None,
-                free_fn: None,
-                str_fn: Some(dom_exc_str),
-                len_fn: None,
-                contains_fn: None,
-                getitem_fn: None,
-                setitem_fn: None,
-                methods: METHODS.as_ptr(),
-                props: PROPS.as_ptr(),
+                init_fn: Some(method!("DOMException"["msg"] => |exc, [msg]| {
+                    init(exc, msg, ExiPyVal::int($code))
+                })),
                 base_type: &super::TYPE_DEF,
-                is_exception: true,
-                basetype: true,
-                init_fn: Some(sub_init),
-                new_kw_names: ptr::null(),
+                ..exception(
+                    cstr(concat!(stringify!($name), "\0")),
+                    cstr(concat!("exi.dom.", stringify!($name), "\0")),
+                    cstr(concat!(
+                        "DOMException raised when ", $doc,
+                        ".\n\n    >>> import exi.dom\n    >>> exi.dom.",
+                        stringify!($name), "('", $msg, "').code\n    ",
+                        $n, "\n\0",
+                    )),
+                )
             };
-        }
+        })*
     };
 }
 
-dom_exc_sub!(
-    IndexSizeErr,
-    b"IndexSizeErr\0",
-    b"exi.dom.IndexSizeErr\0",
-    b"DOMException raised when an index or size is negative or out of range.\n\n    >>> import exi.dom\n    >>> exi.dom.IndexSizeErr('bad index').code\n    1\n\0",
-    INDEX_SIZE_ERR
-);
-dom_exc_sub!(
-    HierarchyRequestErr,
-    b"HierarchyRequestErr\0",
-    b"exi.dom.HierarchyRequestErr\0",
-    b"DOMException raised when a node is inserted somewhere it doesn't belong.\n\n    >>> import exi.dom\n    >>> exi.dom.HierarchyRequestErr('invalid child').code\n    3\n\0",
-    HIERARCHY_REQUEST_ERR
-);
-dom_exc_sub!(
-    WrongDocumentErr,
-    b"WrongDocumentErr\0",
-    b"exi.dom.WrongDocumentErr\0",
-    b"DOMException raised when a node is used in a different document than its owner.\n\n    >>> import exi.dom\n    >>> exi.dom.WrongDocumentErr('wrong doc').code\n    4\n\0",
-    WRONG_DOCUMENT_ERR
-);
-dom_exc_sub!(
-    InvalidCharacterErr,
-    b"InvalidCharacterErr\0",
-    b"exi.dom.InvalidCharacterErr\0",
-    b"DOMException raised when an invalid or illegal XML character is specified.\n\n    >>> import exi.dom\n    >>> exi.dom.InvalidCharacterErr('bad char').code\n    5\n\0",
-    INVALID_CHARACTER_ERR
-);
-dom_exc_sub!(
-    NotFoundErr,
-    b"NotFoundErr\0",
-    b"exi.dom.NotFoundErr\0",
-    b"DOMException raised when a referenced node does not exist.\n\n    >>> import exi.dom\n    >>> exi.dom.NotFoundErr('missing').code\n    8\n\0",
-    NOT_FOUND_ERR
-);
-dom_exc_sub!(
-    NotSupportedErr,
-    b"NotSupportedErr\0",
-    b"exi.dom.NotSupportedErr\0",
-    b"DOMException raised when the implementation does not support the requested operation.\n\n    >>> import exi.dom\n    >>> exi.dom.NotSupportedErr('unsupported').code\n    9\n\0",
-    NOT_SUPPORTED_ERR
-);
-dom_exc_sub!(
-    InuseAttributeErr,
-    b"InuseAttributeErr\0",
-    b"exi.dom.InuseAttributeErr\0",
-    b"DOMException raised when an attribute already in use is added elsewhere.\n\n    >>> import exi.dom\n    >>> exi.dom.InuseAttributeErr('in use').code\n    10\n\0",
-    INUSE_ATTRIBUTE_ERR
-);
-dom_exc_sub!(
-    InvalidStateErr,
-    b"InvalidStateErr\0",
-    b"exi.dom.InvalidStateErr\0",
-    b"DOMException raised when an object is not in a valid state.\n\n    >>> import exi.dom\n    >>> exi.dom.InvalidStateErr('bad state').code\n    11\n\0",
-    INVALID_STATE_ERR
-);
-dom_exc_sub!(
-    SyntaxErr,
-    b"SyntaxErr\0",
-    b"exi.dom.SyntaxErr\0",
-    b"DOMException raised when an invalid or illegal string is specified.\n\n    >>> import exi.dom\n    >>> exi.dom.SyntaxErr('syntax').code\n    12\n\0",
-    SYNTAX_ERR
-);
-dom_exc_sub!(
-    NamespaceErr,
-    b"NamespaceErr\0",
-    b"exi.dom.NamespaceErr\0",
-    b"DOMException raised when an operation violates XML namespace rules.\n\n    >>> import exi.dom\n    >>> exi.dom.NamespaceErr('bad ns').code\n    14\n\0",
-    NAMESPACE_ERR
-);
-dom_exc_sub!(
-    ValidationErr,
-    b"ValidationErr\0",
-    b"exi.dom.ValidationErr\0",
-    b"DOMException raised when a schema or validation check fails.\n\n    >>> import exi.dom\n    >>> exi.dom.ValidationErr('invalid').code\n    16\n\0",
-    VALIDATION_ERR
-);
+subclasses! {
+    IndexSizeErr = INDEX_SIZE_ERR,
+        "an index or size is negative or out of range", "bad index", 1;
+    HierarchyRequestErr = HIERARCHY_REQUEST_ERR,
+        "a node is inserted somewhere it doesn't belong", "invalid child", 3;
+    WrongDocumentErr = WRONG_DOCUMENT_ERR,
+        "a node is used in a different document than its owner",
+        "wrong doc", 4;
+    InvalidCharacterErr = INVALID_CHARACTER_ERR,
+        "an invalid or illegal XML character is specified", "bad char", 5;
+    NotFoundErr = NOT_FOUND_ERR,
+        "a referenced node does not exist", "missing", 8;
+    NotSupportedErr = NOT_SUPPORTED_ERR,
+        "the implementation does not support the requested operation",
+        "unsupported", 9;
+    InuseAttributeErr = INUSE_ATTRIBUTE_ERR,
+        "an attribute already in use is added elsewhere", "in use", 10;
+    InvalidStateErr = INVALID_STATE_ERR,
+        "an object is not in a valid state", "bad state", 11;
+    SyntaxErr = SYNTAX_ERR,
+        "an invalid or illegal string is specified", "syntax", 12;
+    NamespaceErr = NAMESPACE_ERR,
+        "an operation violates XML namespace rules", "bad ns", 14;
+    ValidationErr = VALIDATION_ERR,
+        "a schema or validation check fails", "invalid", 16;
+}

@@ -6,281 +6,11 @@
 //! `ProcessingInstruction`) exports static `#[repr(C)]` metadata tables
 //! used by the CPython adapter.
 
-use core::ffi::{c_char, c_void};
+use core::ffi::{CStr, c_char, c_void};
 use core::ptr;
-use core::slice;
 
-use alloc::string::String;
-use core::mem::ManuallyDrop;
-
-/// Error / status codes mapped to Python exceptions by the runtime
-/// adapter.
-#[repr(i32)]
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // Includes discriminants returned by the C adapter.
-pub enum ExiPyErr {
-    Ok = 0,
-    TypeError = -1,
-    ValueError = -2,
-    KeyError = -3,
-    IndexError = -4,
-    MemoryError = -5,
-    RuntimeError = -6,
-    AttrError = -7,
-    /// Host already has an active Python/MicroPython exception set.
-    PyException = -8,
-    SaxError = -9,
-    SaxNotRecognized = -10,
-    SaxNotSupported = -11,
-    SaxReaderNotAvailable = -12,
-}
-
-/// Discriminant for [`ExiPyVal`].
-#[repr(i32)]
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum ExiPyValTag {
-    None = 0,
-    Bool = 1,
-    Int = 2,
-    /// UTF-8 string. On input `cap == 0` (borrowed); on output `cap >
-    /// 0` or freed via `exi_py_str_free`.
-    Str = 3,
-    /// Raw bytes slice (borrowed on input, `cap == 0`).
-    Bytes = 4,
-    /// Opaque Rust handle described by `type_def`.
-    Obj = 5,
-    /// Streaming reader marker (e.g. `asyncio.StreamReader`).
-    #[allow(dead_code)] // Set by the C adapter.
-    Stream = 6,
-    /// Opaque host object pointer (`PyObject*` in CPython). `cap == 1`
-    /// if owned, `cap == 0` if borrowed.
-    PyObj = 7,
-    /// Omitted optional / keyword argument sentinel.
-    Unset = 8,
-}
-
-/// Uniform C-ABI value passed across the Python/Rust boundary.
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub struct ExiPyVal {
-    pub tag: ExiPyValTag,
-    pub int_val: isize,
-    pub ptr: *mut c_void,
-    pub len: usize,
-    pub cap: usize,
-    pub type_def: *const ExiPyTypeDef,
-}
-
-impl ExiPyVal {
-    /// Recognize handles allocated for this type or one of its
-    /// subclasses.
-    pub fn has_handle(&self, expected: &'static ExiPyTypeDef) -> bool {
-        if self.tag != ExiPyValTag::Obj || self.ptr.is_null() {
-            return false;
-        }
-        let mut ty = self.type_def;
-        while !ty.is_null() {
-            if core::ptr::eq(ty, expected) {
-                return true;
-            }
-            // Object values carry descriptors from the static type
-            // registry.
-            ty = unsafe { (*ty).base_type };
-        }
-        false
-    }
-
-    /// Returns a `None` value.
-    pub const fn none() -> Self {
-        Self {
-            tag: ExiPyValTag::None,
-            int_val: 0,
-            ptr: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-            type_def: ptr::null(),
-        }
-    }
-
-    /// Returns a boolean value.
-    pub const fn bool(v: bool) -> Self {
-        Self {
-            tag: ExiPyValTag::Bool,
-            int_val: if v { 1 } else { 0 },
-            ptr: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-            type_def: ptr::null(),
-        }
-    }
-
-    /// Returns an integer value.
-    pub const fn int(v: isize) -> Self {
-        Self {
-            tag: ExiPyValTag::Int,
-            int_val: v,
-            ptr: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-            type_def: ptr::null(),
-        }
-    }
-
-    /// Wraps an owned [`ExiPyStr`] for return to C.
-    pub fn from_str(s: ExiPyStr) -> Self {
-        Self {
-            tag: ExiPyValTag::Str,
-            int_val: 0,
-            ptr: s.ptr.cast::<c_void>(),
-            len: s.len,
-            cap: s.cap,
-            type_def: ptr::null(),
-        }
-    }
-
-    /// Wraps an owned Rust object handle with its [`ExiPyTypeDef`].
-    pub const fn obj(
-        ptr: *mut c_void,
-        type_def: &'static ExiPyTypeDef,
-    ) -> Self {
-        Self {
-            tag: ExiPyValTag::Obj,
-            int_val: 0,
-            ptr,
-            len: 0,
-            cap: 0,
-            type_def: type_def as *const ExiPyTypeDef,
-        }
-    }
-
-    /// Wraps an opaque host object pointer (`PyObject*`).
-    pub const fn pyobj(ptr: *mut c_void, owned: bool) -> Self {
-        Self {
-            tag: ExiPyValTag::PyObj,
-            int_val: 0,
-            ptr,
-            len: 0,
-            cap: if owned { 1 } else { 0 },
-            type_def: ptr::null(),
-        }
-    }
-
-    /// Wraps a borrowed static UTF-8 string (`cap == 0`).
-    pub const fn static_str(s: &'static str) -> Self {
-        Self {
-            tag: ExiPyValTag::Str,
-            int_val: 0,
-            ptr: s.as_ptr() as *mut c_void,
-            len: s.len(),
-            cap: 0,
-            type_def: ptr::null(),
-        }
-    }
-
-    /// Borrows a UTF-8 or byte slice from an input `Str` or `Bytes`
-    /// value.
-    ///
-    /// # Safety
-    ///
-    /// Caller must ensure `self.ptr` is valid for `self.len` bytes if
-    /// non-null.
-    pub unsafe fn as_bytes(&self) -> Option<&[u8]> {
-        unsafe {
-            match self.tag {
-                ExiPyValTag::Str | ExiPyValTag::Bytes => {
-                    if self.len == 0 {
-                        Some(&[])
-                    } else if self.ptr.is_null() {
-                        None
-                    } else {
-                        Some(slice::from_raw_parts(
-                            self.ptr.cast::<u8>(),
-                            self.len,
-                        ))
-                    }
-                }
-                _ => None,
-            }
-        }
-    }
-
-    /// Borrows a `&str` if this value is `Str` or valid UTF-8 `Bytes`.
-    ///
-    /// # Safety
-    ///
-    /// Caller must ensure `self.ptr` is valid for `self.len` bytes if
-    /// non-null.
-    pub unsafe fn as_utf8(&self) -> Option<&str> {
-        unsafe {
-            let bytes = self.as_bytes()?;
-            core::str::from_utf8(bytes).ok()
-        }
-    }
-}
-
-/// Uniform result returned by descriptor callbacks.
-#[repr(C)]
-pub struct ExiPyResult {
-    pub err: ExiPyErr,
-    pub msg: *const c_char,
-    pub val: ExiPyVal,
-}
-
-impl ExiPyResult {
-    /// Success with `None`.
-    pub const fn ok_none() -> Self {
-        Self { err: ExiPyErr::Ok, msg: ptr::null(), val: ExiPyVal::none() }
-    }
-
-    /// Success with a value.
-    pub const fn ok(val: ExiPyVal) -> Self {
-        Self { err: ExiPyErr::Ok, msg: ptr::null(), val }
-    }
-
-    /// Error with a static NUL-terminated message (`b"...\0"`).
-    pub const fn err(err: ExiPyErr, msg: &'static [u8]) -> Self {
-        Self { err, msg: msg.as_ptr().cast::<c_char>(), val: ExiPyVal::none() }
-    }
-}
-
-/// What an export returns when its body panicked.
-pub trait Panicked {
-    fn panicked() -> Self;
-}
-
-impl Panicked for ExiPyResult {
-    fn panicked() -> Self {
-        Self::err(ExiPyErr::RuntimeError, b"internal error in libexi\0")
-    }
-}
-
-impl Panicked for () {
-    fn panicked() -> Self {}
-}
-
-/// Stops a dict iteration.
-impl Panicked for bool {
-    fn panicked() -> Self {
-        false
-    }
-}
-
-/// A length of -1 without an exception: Python raises `SystemError`.
-impl Panicked for isize {
-    fn panicked() -> Self {
-        -1
-    }
-}
-
-/// Runs an export's body, turning a panic into an error return.
-///
-/// A panic that reaches an `extern "C"` function aborts the process,
-/// and with it the Python interpreter. The panic message still goes to
-/// stderr. The C API does the same (`capi::imp`).
-pub fn guard<T: Panicked>(body: impl FnOnce() -> T) -> T {
-    std::panic::catch_unwind(core::panic::AssertUnwindSafe(body))
-        .unwrap_or_else(|_| T::panicked())
-}
+use super::call::guard;
+use super::value::{ExiPyResult, ExiPyVal};
 
 pub type ExiPyNewFn =
     unsafe extern "C" fn(argc: usize, argv: *const ExiPyVal) -> ExiPyResult;
@@ -321,10 +51,6 @@ pub struct ExiPyKwName(pub *const c_char);
 
 impl ExiPyKwName {
     pub const NULL: Self = Self(ptr::null());
-
-    pub const fn from_bytes(b: &'static [u8]) -> Self {
-        Self(b.as_ptr().cast::<c_char>())
-    }
 }
 
 unsafe impl Sync for ExiPyKwName {}
@@ -346,33 +72,6 @@ impl ExiPyMethodDef {
         func: None,
         kw_names: ptr::null(),
     };
-
-    pub const fn new(
-        name: &'static [u8],
-        doc: &'static [u8],
-        func: ExiPyMethodFn,
-    ) -> Self {
-        Self {
-            name: name.as_ptr().cast::<c_char>(),
-            doc: doc.as_ptr().cast::<c_char>(),
-            func: Some(func),
-            kw_names: ptr::null(),
-        }
-    }
-
-    pub const fn with_kwargs(
-        name: &'static [u8],
-        doc: &'static [u8],
-        func: ExiPyMethodFn,
-        kw_names: &'static [ExiPyKwName],
-    ) -> Self {
-        Self {
-            name: name.as_ptr().cast::<c_char>(),
-            doc: doc.as_ptr().cast::<c_char>(),
-            func: Some(func),
-            kw_names: kw_names.as_ptr(),
-        }
-    }
 }
 
 unsafe impl Sync for ExiPyMethodDef {}
@@ -403,8 +102,11 @@ pub struct ExiPyConstDef {
 }
 
 impl ExiPyConstDef {
-    pub const SENTINEL: Self =
-        Self { name: ptr::null(), val: ExiPyVal::none() };
+    pub const SENTINEL: Self = Self { name: ptr::null(), val: ExiPyVal::NONE };
+
+    pub const fn new(name: &'static CStr, val: ExiPyVal) -> Self {
+        Self { name: name.as_ptr(), val }
+    }
 }
 
 unsafe impl Sync for ExiPyConstDef {}
@@ -433,6 +135,37 @@ pub struct ExiPyTypeDef {
 }
 
 unsafe impl Sync for ExiPyTypeDef {}
+
+impl ExiPyTypeDef {
+    /// A type that Python can subclass and that has nothing of its own.
+    /// A type fills in the rest with `..ExiPyTypeDef::new(...)`.
+    pub const fn new(
+        name: &'static CStr,
+        full_name: &'static CStr,
+        doc: &'static CStr,
+    ) -> Self {
+        Self {
+            name: name.as_ptr(),
+            full_name: full_name.as_ptr(),
+            doc: doc.as_ptr(),
+            accepts_stream: false,
+            new_fn: None,
+            free_fn: None,
+            str_fn: None,
+            len_fn: None,
+            contains_fn: None,
+            getitem_fn: None,
+            setitem_fn: None,
+            methods: ptr::null(),
+            props: ptr::null(),
+            base_type: ptr::null(),
+            is_exception: false,
+            basetype: true,
+            init_fn: None,
+            new_kw_names: ptr::null(),
+        }
+    }
+}
 
 /// Wrapper around `*const ExiPyTypeDef` so null-terminated pointer
 /// arrays can live in `static`.
@@ -466,6 +199,26 @@ pub struct ExiPyModuleDef {
     pub types: *const ExiPyTypePtr,
     pub submodules: *const ExiPyModulePtr,
     pub constants: *const ExiPyConstDef,
+}
+
+impl ExiPyModuleDef {
+    /// A module without contents. A module fills in the rest with
+    /// `..ExiPyModuleDef::new(...)`.
+    pub const fn new(
+        name: &'static CStr,
+        full_name: &'static CStr,
+        doc: &'static CStr,
+    ) -> Self {
+        Self {
+            name: name.as_ptr(),
+            full_name: full_name.as_ptr(),
+            doc: doc.as_ptr(),
+            methods: ptr::null(),
+            types: ptr::null(),
+            submodules: ptr::null(),
+            constants: ptr::null(),
+        }
+    }
 }
 
 unsafe impl Sync for ExiPyModuleDef {}
@@ -572,7 +325,7 @@ static HOST_OPS: std::sync::OnceLock<ExiPyHostOps> =
 /// module initialization.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn exi_py_register_host_ops(ops: *const ExiPyHostOps) {
-    crate::python::ffi::guard(|| unsafe {
+    guard(|| unsafe {
         if !ops.is_null() {
             let _ = HOST_OPS.set(*ops);
         }
@@ -592,24 +345,13 @@ pub struct ExiPyStr {
     pub cap: usize,
 }
 
-impl ExiPyStr {
-    pub(crate) fn from_string(s: String) -> Self {
-        let mut bytes = ManuallyDrop::new(s.into_bytes());
-        Self {
-            ptr: bytes.as_mut_ptr(),
-            len: bytes.len(),
-            cap: bytes.capacity(),
-        }
-    }
-}
-
 /// Frees a [`ExiPyStr`] previously returned by exi FFI functions.
 ///
 /// # Safety
 /// `s` must have been returned by a exi FFI function and not yet freed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn exi_py_str_free(s: ExiPyStr) {
-    crate::python::ffi::guard(|| unsafe {
+    guard(|| unsafe {
         if !s.ptr.is_null() && s.cap > 0 {
             drop(alloc::vec::Vec::from_raw_parts(s.ptr, s.len, s.cap));
         }

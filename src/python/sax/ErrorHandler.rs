@@ -1,142 +1,72 @@
-use alloc::boxed::Box;
-use core::ffi::{c_char, c_void};
-use core::ptr;
+use core::ffi::CStr;
 
-use crate::python::ffi::{
-    ExiPyErr, ExiPyMethodDef, ExiPyPropDef, ExiPyResult, ExiPyTypeDef,
-    ExiPyVal, ExiPyValTag,
-};
+use crate::python::call::{free, ignore};
+use crate::python::ffi::{ExiPyMethodDef, ExiPyTypeDef};
+use crate::python::value::{ExiPyVal, ExiPyValTag, PyError, PyResult};
 
+use super::ContentHandler::ONE;
 use super::host::raise_obj;
 
-static DOC: &[u8] = b"\
-ErrorHandler()\n\
-\n\
-Basic interface for SAX error handlers.\n\
-\n\
-    >>> import exi.sax\n\
-    >>> eh = exi.sax.ErrorHandler()\n\
-    >>> eh.warning(exi.sax.SAXException('minor'))\n\
-    >>> eh.fatalError(exi.sax.SAXException('fatal'))\n\
-    Traceback (most recent call last):\n\
-        ...\n\
-    exi.sax.SAXException: fatal\n\0";
+static DOC: &CStr = c"ErrorHandler()
 
-static ERROR_DOC: &[u8] = b"\
-error(exception)\n\n\
-Handle a recoverable error by raising it.\n\
-\n\
-    >>> import exi.sax\n\
-    >>> exi.sax.ErrorHandler().error(exi.sax.SAXException('recoverable'))\n\
-    Traceback (most recent call last):\n\
-        ...\n\
-    exi.sax.SAXException: recoverable\n\0";
+Basic interface for SAX error handlers.
 
-static FATAL_DOC: &[u8] = b"\
-fatalError(exception)\n\n\
-Handle a non-recoverable error by raising it.\n\
-\n\
-    >>> import exi.sax\n\
-    >>> exi.sax.ErrorHandler().fatalError(exi.sax.SAXException('fatal'))\n\
-    Traceback (most recent call last):\n\
-        ...\n\
-    exi.sax.SAXException: fatal\n\0";
+>>> import exi.sax
+>>> eh = exi.sax.ErrorHandler()
+>>> eh.warning(exi.sax.SAXException('minor'))
+>>> eh.fatalError(exi.sax.SAXException('fatal'))
+Traceback (most recent call last):
+...
+exi.sax.SAXException: fatal
+";
 
-static WARNING_DOC: &[u8] = b"\
-warning(exception)\n\n\
-Handle a warning (default is a no-op).\n\
-\n\
-    >>> import exi.sax\n\
-    >>> exi.sax.ErrorHandler().warning(exi.sax.SAXException('warn'))\n\0";
+static ERROR_DOC: &CStr = c"error(exception)
 
-struct ErrorHandlerState;
+Handle a recoverable error by raising it.
 
-unsafe extern "C" fn eh_new(
-    argc: usize,
-    _argv: *const ExiPyVal,
-) -> ExiPyResult {
-    if argc != 0 {
-        return ExiPyResult::err(
-            ExiPyErr::TypeError,
-            b"ErrorHandler() takes 0 arguments\0",
-        );
+>>> import exi.sax
+>>> exi.sax.ErrorHandler().error(exi.sax.SAXException('recoverable'))
+Traceback (most recent call last):
+...
+exi.sax.SAXException: recoverable
+";
+
+static FATAL_DOC: &CStr = c"fatalError(exception)
+
+Handle a non-recoverable error by raising it.
+
+>>> import exi.sax
+>>> exi.sax.ErrorHandler().fatalError(exi.sax.SAXException('fatal'))
+Traceback (most recent call last):
+...
+exi.sax.SAXException: fatal
+";
+
+static WARNING_DOC: &CStr = c"warning(exception)
+
+Handle a warning (default is a no-op).
+
+>>> import exi.sax
+>>> exi.sax.ErrorHandler().warning(exi.sax.SAXException('warn'))
+";
+
+fn raise((): (), [exc]: &[ExiPyVal; 1]) -> PyResult<()> {
+    if exc.tag != ExiPyValTag::PyObj || exc.ptr.is_null() {
+        return Err(PyError::type_error(c"expected an exception instance"));
     }
-    let ptr = Box::into_raw(Box::new(ErrorHandlerState));
-    ExiPyResult::ok(ExiPyVal::obj(ptr.cast::<c_void>(), &TYPE_DEF))
+    Err(raise_obj(exc.ptr))
 }
 
-unsafe extern "C" fn eh_free(handle: *mut c_void) {
-    crate::python::ffi::guard(|| unsafe {
-        if !handle.is_null() {
-            drop(Box::from_raw(handle.cast::<ErrorHandlerState>()));
-        }
-    })
-}
-
-unsafe extern "C" fn eh_raise(
-    _handle: *mut c_void,
-    argc: usize,
-    argv: *const ExiPyVal,
-) -> ExiPyResult {
-    crate::python::ffi::guard(|| unsafe {
-        if argc != 1 || argv.is_null() {
-            return ExiPyResult::err(
-                ExiPyErr::TypeError,
-                b"method takes 1 argument\0",
-            );
-        }
-        let arg = &*argv;
-        if arg.tag != ExiPyValTag::PyObj || arg.ptr.is_null() {
-            return ExiPyResult::err(
-                ExiPyErr::TypeError,
-                b"expected an exception instance\0",
-            );
-        }
-        raise_obj(arg.ptr)
-    })
-}
-
-unsafe extern "C" fn eh_warning(
-    _handle: *mut c_void,
-    argc: usize,
-    _argv: *const ExiPyVal,
-) -> ExiPyResult {
-    if argc != 1 {
-        return ExiPyResult::err(
-            ExiPyErr::TypeError,
-            b"warning() takes 1 argument\0",
-        );
-    }
-    ExiPyResult::ok_none()
-}
-
-static METHODS: &[ExiPyMethodDef] = &[
-    ExiPyMethodDef::new(b"error\0", ERROR_DOC, eh_raise),
-    ExiPyMethodDef::new(b"fatalError\0", FATAL_DOC, eh_raise),
-    ExiPyMethodDef::new(b"warning\0", WARNING_DOC, eh_warning),
-    ExiPyMethodDef::SENTINEL,
-];
-
-static PROPS: &[ExiPyPropDef] = &[ExiPyPropDef::SENTINEL];
+static METHODS: &[ExiPyMethodDef] = methods! {
+    "error"(1, ONE) => raise, ERROR_DOC;
+    "fatalError"(1, ONE) => raise, FATAL_DOC;
+    "warning"(1) => ignore, WARNING_DOC;
+};
 
 /// Type descriptor for `exi.sax.ErrorHandler`.
 pub static TYPE_DEF: ExiPyTypeDef = ExiPyTypeDef {
-    name: c"ErrorHandler".as_ptr(),
-    full_name: c"exi.sax.ErrorHandler".as_ptr(),
-    doc: DOC.as_ptr().cast::<c_char>(),
-    accepts_stream: false,
-    new_fn: Some(eh_new),
-    free_fn: Some(eh_free),
-    str_fn: None,
-    len_fn: None,
-    contains_fn: None,
-    getitem_fn: None,
-    setitem_fn: None,
+    new_fn: constructor!("ErrorHandler"(0) => |_| ExiPyVal::object((), &TYPE_DEF)),
+    free_fn: Some(free::<()>),
     methods: METHODS.as_ptr(),
-    props: PROPS.as_ptr(),
-    base_type: ptr::null(),
-    is_exception: false,
-    basetype: true,
-    init_fn: None,
-    new_kw_names: ptr::null(),
+    ..ExiPyTypeDef::new(c"ErrorHandler", c"exi.sax.ErrorHandler", DOC)
 };

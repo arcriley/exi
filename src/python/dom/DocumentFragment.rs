@@ -1,58 +1,26 @@
-use core::ffi::c_char;
-use core::ptr;
+use core::ffi::CStr;
 
-use crate::python::ffi::{
-    ExiPyErr, ExiPyMethodDef, ExiPyPropDef, ExiPyResult, ExiPyTypeDef,
-    ExiPyVal,
-};
+use super::Node;
+use crate::python::ffi::ExiPyTypeDef;
 
-use super::Node::{self, node_free, node_str};
+static DOC: &CStr = c"DocumentFragment()
 
-static DOC: &[u8] = b"\
-DocumentFragment()\n\
-\n\
-Lightweight container for a fragment of a DOM tree.\n\
-\n\
-    >>> import exi.dom\n\
-    >>> doc = exi.dom.parseString('<root/>')\n\
-    >>> frag = doc.createDocumentFragment()\n\
-    >>> _ = frag.appendChild(doc.createElement('a'))\n\
-    >>> _ = frag.appendChild(doc.createElement('b'))\n\
-    >>> _ = doc.documentElement.appendChild(frag)\n\
-    >>> doc.toxml()\n\
-    '<root><a/><b/></root>'\n\0";
+Lightweight container for a fragment of a DOM tree.
 
-unsafe extern "C" fn frag_new(
-    _argc: usize,
-    _argv: *const ExiPyVal,
-) -> ExiPyResult {
-    ExiPyResult::err(
-        ExiPyErr::TypeError,
-        b"use Document.createDocumentFragment() to create DocumentFragment nodes\0",
-    )
-}
-
-static METHODS: &[ExiPyMethodDef] = &[ExiPyMethodDef::SENTINEL];
-static PROPS: &[ExiPyPropDef] = &[ExiPyPropDef::SENTINEL];
+>>> import exi.dom
+>>> doc = exi.dom.parseString('<root/>')
+>>> frag = doc.createDocumentFragment()
+>>> _ = frag.appendChild(doc.createElement('a'))
+>>> _ = frag.appendChild(doc.createElement('b'))
+>>> _ = doc.documentElement.appendChild(frag)
+>>> doc.toxml()
+'<root><a/><b/></root>'
+";
 
 /// Type descriptor for `exi.dom.DocumentFragment`.
 pub static TYPE_DEF: ExiPyTypeDef = ExiPyTypeDef {
-    name: c"DocumentFragment".as_ptr(),
-    full_name: c"exi.dom.DocumentFragment".as_ptr(),
-    doc: DOC.as_ptr().cast::<c_char>(),
-    accepts_stream: false,
-    new_fn: Some(frag_new),
-    free_fn: Some(node_free),
-    str_fn: Some(node_str),
-    len_fn: None,
-    contains_fn: None,
-    getitem_fn: None,
-    setitem_fn: None,
-    methods: METHODS.as_ptr(),
-    props: PROPS.as_ptr(),
-    base_type: &Node::TYPE_DEF,
-    is_exception: false,
-    basetype: true,
-    init_fn: None,
-    new_kw_names: ptr::null(),
+    new_fn: constructor!(
+        refuse c"use Document.createDocumentFragment() to create DocumentFragment nodes"
+    ),
+    ..Node::subtype(c"DocumentFragment", c"exi.dom.DocumentFragment", DOC)
 };

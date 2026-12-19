@@ -189,3 +189,18 @@ def test_removed_nodes_stay_usable():
     r.normalize()
     assert r.firstChild.data == "xy"
     assert (empty.data, y.data) == ("", "y")
+
+
+def test_properties_cannot_be_deleted():
+    doc = dom.parseString("<a x='1'>t<!--c--><?p d?></a>")
+    text, comment, pi = doc.documentElement.childNodes
+    attr = doc.documentElement.getAttributeNode("x")
+    for node, name in [
+        (text, "data"),
+        (comment, "nodeValue"),
+        (pi, "target"),
+        (attr, "value"),
+    ]:
+        with pytest.raises(AttributeError):
+            delattr(node, name)
+    assert doc.documentElement.toxml() == '<a x="1">t<!--c--><?p d?></a>'

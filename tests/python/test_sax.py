@@ -1,7 +1,9 @@
 """Integration tests for exi.sax."""
 
 import io
+import sys
 import pytest
+import exi.dom
 import exi.sax as sax
 
 
@@ -250,3 +252,46 @@ def test_input_source_and_saxutils():
     assert sax.escape("1 < 2 & 3 > 0") == "1 &lt; 2 &amp; 3 &gt; 0"
     assert sax.unescape("1 &lt; 2 &amp; 3 &gt; 0") == "1 < 2 & 3 > 0"
     assert sax.quoteattr('a "b"') == "'a \"b\"'"
+
+
+@pytest.mark.parametrize("attrs", [None, "x", 1, object()])
+def test_generator_refuses_attributes_that_are_not_a_dict(attrs):
+    out = io.StringIO()
+    gen = sax.XMLGenerator(out)
+    with pytest.raises(TypeError):
+        gen.startElement("a", attrs)
+    with pytest.raises(TypeError):
+        gen.startElementNS((None, "a"), "a", attrs)
+    assert out.getvalue() == ""
+
+
+def test_generator_takes_a_plain_dict():
+    out = io.StringIO()
+    gen = sax.XMLGenerator(out)
+    gen.startElement("a", {"x": "1"})
+    gen.startElementNS(("urn:b", "b"), "b", {(None, "y"): "2"})
+    gen.endElementNS(("urn:b", "b"), "b")
+    gen.endElement("a")
+    gen.endDocument()
+    root = exi.dom.parseString(out.getvalue()).documentElement
+    assert root.getAttribute("x") == "1"
+    assert root.firstChild.namespaceURI == "urn:b"
+    assert root.firstChild.getAttribute("y") == "2"
+
+
+def test_parse_exception_raises_what_the_locator_raises():
+    with pytest.raises(AttributeError):
+        sax.SAXParseException("msg", None, object())
+
+
+def test_parse_exception_holds_its_own_references():
+    class Locator(sax.Locator):
+        def getSystemId(self):
+            return system_id
+
+    system_id = "".join(["doc", "ument"])
+    before = sys.getrefcount(system_id)
+    errors = [sax.SAXParseException("m", None, Locator()) for _ in range(9)]
+    assert sys.getrefcount(system_id) == before + 9
+    del errors
+    assert sys.getrefcount(system_id) == before

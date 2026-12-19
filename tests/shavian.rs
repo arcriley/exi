@@ -2,6 +2,7 @@
 //! outside the BMP, where many XML parsers fail. Names and text in it
 //! read the same whole and in pieces that cut its letters apart, as
 //! XML text and in every EXI coding.
+#![cfg(feature = "xml")]
 
 use exi::grammar::{GrammarSet, Grammars};
 use exi::strings::{GlobalConfig, GlobalStrings};

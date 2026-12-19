@@ -93,19 +93,18 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::coding::body::BodyEncoder;
-use crate::coding::{Encoder, Sink};
+use crate::coding::Sink;
 use crate::engine::{self, State, WriteCode, check_options, err};
-use crate::error::Position;
-use crate::event::{Event, NsDecl};
+use crate::event::Event;
 use crate::grammar::informed::ElementId;
-use crate::grammar::{EventCode, Grammars, Terminal};
-use crate::header::{Header, write_header};
-use crate::name::{Name, OwnedName};
+use crate::grammar::{Grammars, Terminal};
+use crate::header::Header;
+use crate::name::OwnedName;
 use crate::reader::Sequence;
 use crate::stream::EventSink;
 use crate::tables::{NameCache, SessionTables};
-use crate::value::{OwnedValue, Value};
-use crate::{Coding, ErrorKind, Limits, NameId, Options, Result};
+use crate::value::OwnedValue;
+use crate::{Coding, ErrorKind, Limits, Options, Result};
 
 // EventSink::event enters handle in canonical.rs. After any text
 // buffering, handle_event in body.rs dispatches the event. It shares
@@ -113,12 +112,14 @@ use crate::{Coding, ErrorKind, Limits, NameId, Options, Result};
 mod attributes;
 mod body;
 mod canonical;
+mod config;
+mod deviations;
+mod output;
+mod tag;
 mod wire;
 
 use canonical::{CText, CanonicalElement};
-
-const XSI_NS: &str = "http://www.w3.org/2001/XMLSchema-instance";
-const XMLNS_NS: &str = "http://www.w3.org/2000/xmlns/";
+use output::FrameSink;
 
 /// Configuration for a [`Writer`].
 ///
@@ -175,261 +176,6 @@ pub struct WriterConfig<'g> {
     deflate_level: u32,
     canonical: bool,
     utc_time: bool,
-}
-
-impl<'g> WriterConfig<'g> {
-    /// Writes streams with `options` informed by `grammars`: one stream, options in the
-    /// header, no cookie, default limits.
-    ///
-    /// ```
-    /// use exi::{Coding, EventSink, Options, Reader, ReaderConfig, Writer, WriterConfig};
-    /// # use exi::{grammar::GrammarSet, strings::{GlobalConfig, GlobalStrings}};
-    /// # let strings = GlobalStrings::new(GlobalConfig::new())?;
-    /// # let set = GrammarSet::schemaless();
-    /// # let grammars = set.attach(&strings)?;
-    /// let byte = Options::builder().coding(Coding::ByteAligned).build()?;
-    /// let mut w = Writer::new(Vec::new(), WriterConfig::new(byte.clone(), &grammars))?;
-    /// w.start_element("a")?;
-    /// w.end_element()?;
-    /// w.end_document()?;
-    /// let bytes = w.into_sink();
-    /// assert_eq!(bytes[0], 0xA0);                              // options follow
-    /// // So a reader needs no options of its own.
-    /// let mut r: Reader = Reader::new(ReaderConfig::new(&grammars))?;
-    /// r.feed(&bytes);
-    /// r.end_input();
-    /// r.next()?;
-    /// assert_eq!(r.options(), Some(&byte));
-    /// # Ok::<(), exi::Error>(())
-    /// ```
-    pub fn new(options: Options, grammars: &'g Grammars<'g>) -> Self {
-        WriterConfig {
-            options,
-            grammars,
-            header: Header::default(),
-            sequence: Sequence::Single,
-            limits: Limits::new(),
-            count_deviations: false,
-            deflate_level: 6,
-            canonical: false,
-            utc_time: false,
-        }
-    }
-    /// Canonical EXI: the same events, options
-    /// and grammars always give the same octets, in this writer and in
-    /// other implementations of EXI C14N. Refuses a header with the
-    /// cookie and `Coding::Compression` (use pre-compression).
-    ///
-    /// ```
-    /// use exi::{grammar::GrammarSet, strings::*, *};
-    /// let strings = GlobalStrings::new(GlobalConfig::new())?;
-    /// let set = GrammarSet::schemaless();
-    /// let g = set.attach(&strings)?;
-    /// let byte = Options::builder().coding(Coding::ByteAligned).build()?;
-    /// let write = |canonical: bool| -> Result<Vec<u8>> {
-    ///     let cfg = WriterConfig::new(byte.clone(), &g).canonical(canonical);
-    ///     let mut w = Writer::new(Vec::new(), cfg)?;
-    ///     w.start_element("a")?;
-    ///     w.attribute("z", "1")?;
-    ///     w.attribute("y", "2")?;
-    ///     w.text("x")?;
-    ///     w.text("y")?; // merged with the text before
-    ///     w.end_element()?;
-    ///     w.end_document()?;
-    ///     Ok(w.into_sink())
-    /// };
-    /// assert_ne!(write(false)?, write(true)?);
-    /// // Canonical: attributes sorted, one CH. The same as writing them so.
-    /// let cfg = WriterConfig::new(byte.clone(), &g);
-    /// let mut w = Writer::new(Vec::new(), cfg)?;
-    /// w.start_element("a")?;
-    /// w.attribute("y", "2")?;
-    /// w.attribute("z", "1")?;
-    /// w.text("xy")?;
-    /// w.end_element()?;
-    /// w.end_document()?;
-    /// assert_eq!(w.into_sink(), write(true)?);
-    /// # Ok::<(), exi::Error>(())
-    /// ```
-    pub fn canonical(self, on: bool) -> Self {
-        WriterConfig { canonical: on, ..self }
-    }
-    /// With [`canonical`](Self::canonical): date-times with a time zone are written in UTC
-    /// (EXI C14N's `utcTime`).
-    ///
-    /// ```
-    /// use exi::{Coding, DateTimeKind, EventSink, Header, OwnedName, Options, Writer, WriterConfig};
-    /// use exi::grammar::{GrammarSet, informed::Representation};
-    /// # use exi::strings::{GlobalConfig, GlobalStrings};
-    /// let mut b = GrammarSet::builder();
-    /// let dt = b.simple_type(None, Representation::DateTime(DateTimeKind::DateTime));
-    /// let ty = b.simple_content_type(None, dt);
-    /// let at = b.element(OwnedName::new("", "at"), ty, false);
-    /// b.global(at);
-    /// let set = b.build()?;
-    /// # let strings = GlobalStrings::new(GlobalConfig::new())?;
-    /// let grammars = set.attach(&strings)?;
-    /// let strict = Options::builder().coding(Coding::ByteAligned).strict(true).build()?;
-    /// let write = |utc: bool, when: &str| -> exi::Result<Vec<u8>> {
-    ///     let cfg = WriterConfig::new(strict.clone(), &grammars)
-    ///         .header(Header::Bare { cookie: false })
-    ///         .canonical(true)
-    ///         .utc_time(utc);
-    ///     let mut w = Writer::new(Vec::new(), cfg)?;
-    ///     w.start_element("at")?;
-    ///     w.text(when)?;
-    ///     w.end_element()?;
-    ///     w.end_document()?;
-    ///     Ok(w.into_sink())
-    /// };
-    /// // The same instant: written the same way in UTC, differently without.
-    /// let (east, utc) = ("2026-11-25T10:00:00+02:00", "2026-11-25T08:00:00Z");
-    /// assert_eq!(write(true, east)?, write(true, utc)?);
-    /// assert_ne!(write(false, east)?, write(false, utc)?);
-    /// # Ok::<(), exi::Error>(())
-    /// ```
-    pub fn utc_time(self, on: bool) -> Self {
-        WriterConfig { utc_time: on, ..self }
-    }
-    /// The DEFLATE level, 0 (store) to 9 (smallest), for
-    /// `Coding::Compression`; 6 when not set. Readers need no setting:
-    /// every level decodes the same way. Above 9 is 9.
-    ///
-    /// ```
-    /// # #[cfg(feature = "compression")] {
-    /// use exi::{Coding, EventSink, Options, Reader, ReaderConfig, Step, Writer, WriterConfig};
-    /// # use exi::{grammar::GrammarSet, strings::{GlobalConfig, GlobalStrings}};
-    /// # let strings = GlobalStrings::new(GlobalConfig::new())?;
-    /// # let set = GrammarSet::schemaless();
-    /// # let grammars = set.attach(&strings)?;
-    /// let deflate = Options::builder().coding(Coding::Compression).build()?;
-    /// let write = |level: u32| -> exi::Result<Vec<u8>> {
-    ///     let cfg = WriterConfig::new(deflate.clone(), &grammars).deflate_level(level);
-    ///     let mut w = Writer::new(Vec::new(), cfg)?;
-    ///     w.start_element("log")?;
-    ///     for i in 0..300 {
-    ///         w.start_element("line")?;
-    ///         w.text(format!("event {} of the day", i % 7).as_str())?;
-    ///         w.end_element()?;
-    ///     }
-    ///     w.end_element()?;
-    ///     w.end_document()?;
-    ///     Ok(w.into_sink())
-    /// };
-    /// let (stored, smallest) = (write(0)?, write(9)?);
-    /// assert!(smallest.len() < stored.len());
-    /// assert_eq!(write(99)?, smallest);                        // above 9 is 9
-    /// let count = |bytes: &[u8]| -> exi::Result<usize> {
-    ///     let mut r: Reader = Reader::new(ReaderConfig::new(&grammars))?;
-    ///     r.feed(bytes);
-    ///     r.end_input();
-    ///     let mut n = 0;
-    ///     while let Step::Event(..) = r.next()? { n += 1; }
-    ///     Ok(n)
-    /// };
-    /// assert_eq!(count(&stored)?, count(&smallest)?);
-    /// # }
-    /// # Ok::<(), exi::Error>(())
-    /// ```
-    pub fn deflate_level(self, level: u32) -> Self {
-        WriterConfig { deflate_level: level.min(9), ..self }
-    }
-    /// Count what the schema does not declare (non-strict
-    /// schema-informed streams): [`Writer::deviations`].
-    ///
-    /// ```
-    /// use exi::{Coding, DeviationKind, EventSink, OwnedName, Options, Writer, WriterConfig};
-    /// use exi::grammar::{GrammarSet, informed::{Prod, Representation}};
-    /// # use exi::strings::{GlobalConfig, GlobalStrings};
-    /// let mut b = GrammarSet::builder();
-    /// let string = b.simple_type(None, Representation::String { charset: None });
-    /// let ty = b.complex_type(None, vec![
-    ///     vec![Prod::At { name: OwnedName::new("", "unit"), ty: string, next: 1 }],
-    ///     vec![Prod::EE],
-    /// ]);
-    /// let reading = b.element(OwnedName::new("", "reading"), ty, false);
-    /// b.global(reading);
-    /// let set = b.build()?;
-    /// # let strings = GlobalStrings::new(GlobalConfig::new())?;
-    /// let grammars = set.attach(&strings)?;
-    /// let loose = Options::builder().coding(Coding::ByteAligned).build()?;  // not strict
-    /// let cfg = WriterConfig::new(loose, &grammars).count_deviations(true);
-    /// let mut w = Writer::new(Vec::new(), cfg)?;
-    /// w.start_element("reading")?;
-    /// w.attribute("unit", "C")?;
-    /// w.attribute("where", "attic")?;                          // undeclared
-    /// w.end_element()?;
-    /// w.end_document()?;
-    /// let d = w.deviations().unwrap();
-    /// assert_eq!(d.iter().collect::<Vec<_>>(), [(DeviationKind::Attribute, "{}reading", "{}where", 1)]);
-    /// # Ok::<(), exi::Error>(())
-    /// ```
-    pub fn count_deviations(self, on: bool) -> Self {
-        WriterConfig { count_deviations: on, ..self }
-    }
-    /// What the header holds: [`Header`]. Options in it by default.
-    ///
-    /// ```
-    /// use exi::{Coding, EventSink, Header, Options, Writer, WriterConfig};
-    /// # use exi::{grammar::GrammarSet, strings::{GlobalConfig, GlobalStrings}};
-    /// # let strings = GlobalStrings::new(GlobalConfig::new())?;
-    /// # let set = GrammarSet::schemaless();
-    /// # let grammars = set.attach(&strings)?;
-    /// let byte = Options::builder().coding(Coding::ByteAligned).build()?;
-    /// let write = |h: Header| -> exi::Result<Vec<u8>> {
-    ///     let mut w = Writer::new(Vec::new(), WriterConfig::new(byte.clone(), &grammars).header(h))?;
-    ///     w.start_element("a")?;
-    ///     w.end_element()?;
-    ///     w.end_document()?;
-    ///     Ok(w.into_sink())
-    /// };
-    /// let body = [0x01, 0x02, b'a', 0x00];
-    /// assert_eq!(write(Header::Bare { cookie: false })?, [&[0x80][..], &body].concat());
-    /// assert_eq!(write(Header::Bare { cookie: true })?, [&b"$EXI\x80"[..], &body].concat());
-    /// assert_eq!(write(Header::WithOptions { cookie: false })?[..3], [0xA0, 0x00, 0x4A]);
-    /// # Ok::<(), exi::Error>(())
-    /// ```
-    pub fn header(self, h: Header) -> Self {
-        WriterConfig { header: h, ..self }
-    }
-    /// How streams follow each other: [`Sequence`]. Frames are fragments, byte-aligned;
-    /// [`Writer::end_frame`] has an example.
-    ///
-    /// ```
-    /// use exi::{Coding, ErrorKind, Options, Sequence, Writer, WriterConfig};
-    /// # use exi::{grammar::GrammarSet, strings::{GlobalConfig, GlobalStrings}};
-    /// # let strings = GlobalStrings::new(GlobalConfig::new())?;
-    /// # let set = GrammarSet::schemaless();
-    /// # let grammars = set.attach(&strings)?;
-    /// let frag = Options::builder().coding(Coding::ByteAligned).fragment(true).build()?;
-    /// let doc = Options::builder().coding(Coding::ByteAligned).build()?;
-    /// let frames = |o: Options| WriterConfig::new(o, &grammars).sequence(Sequence::Frames);
-    /// assert!(Writer::new(Vec::new(), frames(frag)).is_ok());
-    /// assert_eq!(Writer::new(Vec::new(), frames(doc)).err().unwrap().kind(), ErrorKind::Arg);
-    /// # Ok::<(), exi::Error>(())
-    /// ```
-    pub fn sequence(self, s: Sequence) -> Self {
-        WriterConfig { sequence: s, ..self }
-    }
-    /// The [`Limits`] events are checked against.
-    ///
-    /// ```
-    /// use exi::{Coding, ErrorKind, EventSink, Limits, Options, Writer, WriterConfig};
-    /// # use exi::{grammar::GrammarSet, strings::{GlobalConfig, GlobalStrings}};
-    /// # let strings = GlobalStrings::new(GlobalConfig::new())?;
-    /// # let set = GrammarSet::schemaless();
-    /// # let grammars = set.attach(&strings)?;
-    /// let byte = Options::builder().coding(Coding::ByteAligned).build()?;
-    /// let cfg = WriterConfig::new(byte, &grammars).limits(Limits::new().max_depth(2));
-    /// let mut w = Writer::new(Vec::new(), cfg)?;
-    /// w.start_element("a")?;
-    /// w.start_element("b")?;
-    /// assert_eq!(w.start_element("c").unwrap_err().kind(), ErrorKind::Limit);
-    /// # Ok::<(), exi::Error>(())
-    /// ```
-    pub fn limits(self, l: Limits) -> Self {
-        WriterConfig { limits: l, ..self }
-    }
 }
 
 /// What a schema did not declare by name, by kind: names matched by a
@@ -492,82 +238,6 @@ pub enum DeviationKind {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Deviations {
     counts: alloc::collections::BTreeMap<(DeviationKind, String, String), u64>,
-}
-
-impl Deviations {
-    /// One more: names in Clark notation (`{uri}local`); `name` empty
-    /// for text and ends.
-    ///
-    /// ```
-    /// use exi::{DeviationKind, Deviations};
-    /// let mut d = Deviations::default();
-    /// d.add(DeviationKind::Text, "{urn:x}p", "");
-    /// d.add(DeviationKind::Text, "{urn:x}p", "");
-    /// d.add(DeviationKind::Element, "{urn:x}p", "{urn:x}b");
-    /// assert_eq!(d.total(), 3);
-    /// assert_eq!(d.iter().count(), 2);                         // two distinct deviations
-    /// ```
-    pub fn add(&mut self, kind: DeviationKind, element: &str, name: &str) {
-        *self
-            .counts
-            .entry((kind, element.into(), name.into()))
-            .or_insert(0) += 1;
-    }
-    /// Adds another set's counts.
-    ///
-    /// ```
-    /// use exi::{DeviationKind, Deviations};
-    /// let mut first = Deviations::default();
-    /// first.add(DeviationKind::Attribute, "{}item", "{}extra");
-    /// let second = first.clone();
-    /// first.merge(&second);
-    /// assert_eq!(first.total(), 2);
-    /// assert_eq!(second.total(), 1);
-    /// ```
-    pub fn merge(&mut self, other: &Deviations) {
-        for (k, n) in &other.counts {
-            *self.counts.entry(k.clone()).or_insert(0) += n;
-        }
-    }
-    /// Every count, most frequent first.
-    ///
-    /// ```
-    /// use exi::{DeviationKind, Deviations};
-    /// let mut d = Deviations::default();
-    /// d.add(DeviationKind::Attribute, "{}p", "{}a");
-    /// for _ in 0..3 { d.add(DeviationKind::Element, "{}p", "{}b"); }
-    /// let all: Vec<_> = d.iter().collect();
-    /// assert_eq!(all, [
-    ///     (DeviationKind::Element, "{}p", "{}b", 3),
-    ///     (DeviationKind::Attribute, "{}p", "{}a", 1),
-    /// ]);
-    /// ```
-    pub fn iter(
-        &self,
-    ) -> impl Iterator<Item = (DeviationKind, &str, &str, u64)> + '_ {
-        let mut v: Vec<_> = self
-            .counts
-            .iter()
-            .map(|((k, e, n), c)| (*k, e.as_str(), n.as_str(), *c))
-            .collect();
-        v.sort_by(|a, b| {
-            b.3.cmp(&a.3).then((a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)))
-        });
-        v.into_iter()
-    }
-    /// All counts added up.
-    ///
-    /// ```
-    /// use exi::{DeviationKind, Deviations};
-    /// let mut d = Deviations::default();
-    /// assert_eq!(d.total(), 0);
-    /// d.add(DeviationKind::EarlyEnd, "{}p", "");
-    /// d.add(DeviationKind::UntypedValue, "{}p", "{}n");
-    /// assert_eq!(d.total(), 2);
-    /// ```
-    pub fn total(&self) -> u64 {
-        self.counts.values().sum()
-    }
 }
 
 /// Writes one EXI stream (or a sequence of frames) to a sink.
@@ -811,35 +481,6 @@ pub struct Writer<'g, S: Sink> {
     canonical_elements: Vec<CanonicalElement>,
 }
 
-/// The sink as the encoder sees it: with `Sequence::Frames` output
-/// collects in a frame buffer and reaches the sink at `end_frame`.
-struct FrameSink<S: Sink> {
-    sink: S,
-    frames: bool,
-    buf: Vec<u8>,
-    last: Vec<u8>,
-}
-
-impl<S: Sink> Sink for FrameSink<S> {
-    fn write(&mut self, octets: &[u8]) -> Result<()> {
-        if self.frames {
-            self.buf.extend_from_slice(octets);
-            Ok(())
-        } else {
-            self.sink.write(octets)
-        }
-    }
-}
-
-impl<S: Sink> FrameSink<S> {
-    fn push_frame(&mut self) -> Result<()> {
-        self.sink.write(&self.buf)?;
-        self.last.clear();
-        core::mem::swap(&mut self.last, &mut self.buf);
-        Ok(())
-    }
-}
-
 struct Pending {
     // A declared SE already carries its name when prefixes and SC are
     // off.
@@ -858,25 +499,6 @@ fn state(detail: &'static str) -> crate::Error {
 
 fn unencodable(detail: &'static str) -> crate::Error {
     err(ErrorKind::Unencodable, detail)
-}
-
-fn is_xmlns<'a>(n: Name<'a>) -> Option<&'a str> {
-    if n.uri() == XMLNS_NS {
-        return Some(if n.local_name() == "xmlns" {
-            ""
-        } else {
-            n.local_name()
-        });
-    }
-    if n.uri().is_empty() {
-        if n.prefix() == Some("xmlns") {
-            return Some(n.local_name());
-        }
-        if n.prefix().is_none() && n.local_name() == "xmlns" {
-            return Some("");
-        }
-    }
-    None
 }
 
 impl<'g, S: Sink> Writer<'g, S> {
@@ -958,150 +580,6 @@ impl<'g, S: Sink> Writer<'g, S> {
         })
     }
 
-    /// What the schema did not declare, when counted
-    /// ([`WriterConfig::count_deviations`]).
-    ///
-    /// ```
-    /// use exi::{Coding, Options, Writer, WriterConfig};
-    /// # use exi::{grammar::GrammarSet, strings::{GlobalConfig, GlobalStrings}};
-    /// # let strings = GlobalStrings::new(GlobalConfig::new())?;
-    /// # let set = GrammarSet::schemaless();
-    /// # let grammars = set.attach(&strings)?;
-    /// let byte = Options::builder().coding(Coding::ByteAligned).build()?;
-    /// let w = Writer::new(Vec::new(), WriterConfig::new(byte.clone(), &grammars))?;
-    /// assert!(w.deviations().is_none());                       // not counted
-    /// let w = Writer::new(Vec::new(), WriterConfig::new(byte, &grammars).count_deviations(true))?;
-    /// assert_eq!(w.deviations().unwrap().total(), 0);
-    /// # Ok::<(), exi::Error>(())
-    /// ```
-    pub fn deviations(&self) -> Option<&Deviations> {
-        self.deviations.as_ref()
-    }
-    /// ED, padding, flush.
-    ///
-    /// ```
-    /// use exi::{Coding, ErrorKind, EventSink, Header, Options, Writer, WriterConfig};
-    /// # use exi::{grammar::GrammarSet, strings::{GlobalConfig, GlobalStrings}};
-    /// # let strings = GlobalStrings::new(GlobalConfig::new())?;
-    /// # let set = GrammarSet::schemaless();
-    /// # let grammars = set.attach(&strings)?;
-    /// # #[cfg(feature = "bit-packed")] {
-    /// let bits = Options::builder().coding(Coding::BitPacked).build()?;
-    /// let mut w = Writer::new(Vec::new(), WriterConfig::new(bits, &grammars).header(Header::Bare { cookie: false }))?;
-    /// w.start_element("a")?;
-    /// w.end_element()?;
-    /// w.end_document()?;
-    /// assert_eq!(w.position().bit, 0);                         // padded to an octet
-    /// assert_eq!(w.end_document().unwrap_err().kind(), ErrorKind::State);  // once only
-    /// # }
-    /// # Ok::<(), exi::Error>(())
-    /// ```
-    pub fn end_document(&mut self) -> Result<()> {
-        self.guard(|w| w.end_doc())
-    }
-    /// Commits a buffered start tag and pushes complete octets; returns
-    /// the bits still pending (always 0 for byte-aligned coding).
-    ///
-    /// ```
-    /// use exi::{Coding, EventSink, Header, Options, Writer, WriterConfig};
-    /// # use exi::{grammar::GrammarSet, strings::{GlobalConfig, GlobalStrings}};
-    /// # let strings = GlobalStrings::new(GlobalConfig::new())?;
-    /// # let set = GrammarSet::schemaless();
-    /// # let grammars = set.attach(&strings)?;
-    /// let opts = Options::builder().coding(Coding::ByteAligned).build()?;
-    /// let cfg = WriterConfig::new(opts, &grammars).header(Header::Bare { cookie: false });
-    /// let mut writer = Writer::new(Vec::new(), cfg)?;
-    /// writer.start_element("a")?;
-    /// assert_eq!(writer.flush()?, 0);
-    /// assert_eq!(writer.position().byte, 3); // body octets
-    /// writer.end_element()?;
-    /// writer.end_document()?;
-    /// assert_eq!(writer.into_sink(), [0x80, 0x01, 0x02, b'a', 0x00]);
-    /// # Ok::<(), exi::Error>(())
-    /// ```
-    pub fn flush(&mut self) -> Result<u8> {
-        self.guard(|w| {
-            w.start()?;
-            w.commit()?;
-            w.enc.flush()
-        })
-    }
-    /// `Sequence::Frames`: the octets of the frame that just ended.
-    /// Valid until the next call on the writer.
-    ///
-    /// # Errors
-    ///
-    /// `ErrorKind::State` unless a top-level element has just ended.
-    ///
-    /// Frames: two messages on one connection, each handed over as soon
-    /// as it ends.
-    ///
-    /// ```
-    /// use exi::{Writer, WriterConfig, Options, Coding, Header, EventSink, Sequence};
-    /// use exi::grammar::GrammarSet;
-    /// use exi::strings::{GlobalStrings, GlobalConfig};
-    /// let strings = GlobalStrings::new(GlobalConfig::new())?;
-    /// let set = GrammarSet::schemaless();
-    /// let grammars = set.attach(&strings)?;
-    /// let frag = Options::builder().coding(Coding::ByteAligned).fragment(true).build()?;
-    /// let cfg = WriterConfig::new(frag, &grammars).header(Header::Bare { cookie: false }).sequence(Sequence::Frames);
-    /// let mut w = Writer::new(Vec::new(), cfg)?;
-    /// w.start_element("m")?;
-    /// w.end_element()?;
-    /// // Header, FragmentContent SE(*) 0 of 2, the name, EE 0.0.
-    /// assert_eq!(w.end_frame()?.to_vec(), [0x80, 0x00, 0x01, 0x02, b'm', 0x00]);
-    /// w.start_element("m")?;
-    /// w.end_element()?;
-    /// // FragmentContent learned SE(m): SE(m) 0 of 3. m learned EE: 0 of 2.
-    /// assert_eq!(w.end_frame()?.to_vec(), [0x00, 0x00]);
-    /// assert_eq!(w.end_frame().unwrap_err().kind(), exi::ErrorKind::State);   // no element since
-    /// # Ok::<(), exi::Error>(())
-    /// ```
-    pub fn end_frame(&mut self) -> Result<&[u8]> {
-        self.guard(|w| {
-            if w.cfg.sequence != Sequence::Frames {
-                return Err(state("end_frame without Sequence::Frames"));
-            }
-            if !w.frame_ready {
-                return Err(state(
-                    "end_frame is valid right after a top-level element ends",
-                ));
-            }
-            w.frame_ready = false;
-            w.enc.sink_mut().push_frame()
-        })?;
-        Ok(&self.enc.sink().last)
-    }
-    /// Where the next event starts: octets and bits of the body, and events written.
-    ///
-    /// ```
-    /// use exi::{Coding, EventSink, Header, Options, Writer, WriterConfig};
-    /// # use exi::{grammar::GrammarSet, strings::{GlobalConfig, GlobalStrings}};
-    /// # let strings = GlobalStrings::new(GlobalConfig::new())?;
-    /// # let set = GrammarSet::schemaless();
-    /// # let grammars = set.attach(&strings)?;
-    /// # #[cfg(feature = "bit-packed")] {
-    /// let bits = Options::builder().coding(Coding::BitPacked).build()?;
-    /// let mut w = Writer::new(Vec::new(), WriterConfig::new(bits, &grammars).header(Header::Bare { cookie: false }))?;
-    /// assert_eq!(w.position().event, 0);
-    /// w.start_element("a")?;
-    /// w.flush()?;
-    /// let p = w.position();
-    /// assert_eq!(p.event, 1);                                  // events given; SD is implied
-    /// assert!(p.bit != 0);                                     // mid-octet
-    /// # }
-    /// # Ok::<(), exi::Error>(())
-    /// ```
-    pub fn position(&self) -> Position {
-        let bits = self.enc.bit_position();
-        Position {
-            byte: bits / 8,
-            bit: (bits % 8) as u8,
-            event: self.events,
-            line: 0,
-            column: 0,
-        }
-    }
     /// Starts a new stream with the same configuration and returns
     /// the old sink. Clears learned grammars, session tables, deviation
     /// counts, and any poisoned state.
@@ -1205,118 +683,6 @@ impl<'g, S: Sink> Writer<'g, S> {
         self.cfg.grammars = grammars;
         Ok(self.reset(sink))
     }
-    /// The sink, for inspecting what has been written so far (for
-    /// example [`SliceSink::written`](crate::coding::SliceSink::written)
-    /// and [`SliceSink::remaining`](crate::coding::SliceSink::remaining))
-    /// without consuming the writer.
-    ///
-    /// ```
-    /// use exi::{Coding, EventSink, Header, Options, Writer, WriterConfig};
-    /// use exi::coding::SliceSink;
-    /// # use exi::{grammar::GrammarSet, strings::{GlobalConfig, GlobalStrings}};
-    /// # let strings = GlobalStrings::new(GlobalConfig::new())?;
-    /// # let set = GrammarSet::schemaless();
-    /// # let grammars = set.attach(&strings)?;
-    /// let byte = Options::builder().coding(Coding::ByteAligned).build()?;
-    /// let mut buf = [0u8; 16];
-    /// let cfg = WriterConfig::new(byte, &grammars).header(Header::Bare { cookie: false });
-    /// let mut w = Writer::new(SliceSink::new(&mut buf), cfg)?;
-    /// w.start_element("a")?;
-    /// w.end_element()?;
-    /// w.end_document()?;
-    /// assert_eq!(w.sink().written(), [0x80, 0x01, 0x02, b'a', 0x00]);
-    /// assert_eq!(w.sink().remaining(), 11);
-    /// # Ok::<(), exi::Error>(())
-    /// ```
-    pub fn sink(&self) -> &S {
-        &self.enc.sink().sink
-    }
-    /// The sink, with everything written to it.
-    ///
-    /// ```
-    /// use exi::{Coding, EventSink, Header, Options, Writer, WriterConfig};
-    /// # use exi::{grammar::GrammarSet, strings::{GlobalConfig, GlobalStrings}};
-    /// # let strings = GlobalStrings::new(GlobalConfig::new())?;
-    /// # let set = GrammarSet::schemaless();
-    /// # let grammars = set.attach(&strings)?;
-    /// let byte = Options::builder().coding(Coding::ByteAligned).build()?;
-    /// let mut w = Writer::new(vec![0xFF], WriterConfig::new(byte, &grammars).header(Header::Bare { cookie: false }))?;
-    /// w.start_element("a")?;
-    /// w.end_element()?;
-    /// w.end_document()?;
-    /// assert_eq!(w.into_sink(), [0xFF, 0x80, 0x01, 0x02, b'a', 0x00]);   // appended
-    /// # Ok::<(), exi::Error>(())
-    /// ```
-    pub fn into_sink(self) -> S {
-        self.enc.into_sink().sink
-    }
-
-    /// Supplies one complete opening tag with namespace declarations
-    /// and typed attributes. Borrows the fields for this call. The
-    /// writer orders attributes for its destination grammar and keeps
-    /// typed values. A failure after writing part of the tag poisons
-    /// the writer.
-    ///
-    /// ```
-    /// use exi::{Coding, EventSink, Name, Options, Value, Writer, WriterConfig};
-    /// # use exi::{grammar::GrammarSet, strings::{GlobalConfig, GlobalStrings}};
-    /// # let pool = GlobalStrings::new(GlobalConfig::new())?;
-    /// # let set = GrammarSet::schemaless();
-    /// # let g = set.attach(&pool)?;
-    /// let opts = Options::builder().coding(Coding::ByteAligned).build()?;
-    /// let mut w = Writer::new(Vec::new(), WriterConfig::new(opts, &g))?;
-    /// w.write_tag(Name::local("reading"), &[], &[(Name::local("id"), Value::Int(7))])?;
-    /// w.end_element()?;
-    /// w.end_document()?;
-    /// # Ok::<(), exi::Error>(())
-    /// ```
-    pub fn write_tag(
-        &mut self,
-        name: Name<'_>,
-        namespaces: &[NsDecl<'_>],
-        attrs: &[(Name<'_>, Value<'_>)],
-    ) -> Result<()> {
-        self.event(&Event::StartElement(name))?;
-        for ns in namespaces {
-            self.event(&Event::Namespace(*ns))?;
-        }
-        if self.cfg.canonical
-            || self.cfg.options.strict()
-            || self.cfg.options.self_contained()
-            || self.st.prefixes()
-            || attrs.iter().any(|(n, _)| is_xmlns(*n).is_some())
-        {
-            for (n, v) in attrs {
-                self.event(&Event::Attribute(*n, *v))?;
-            }
-            if !self.cfg.options.self_contained() {
-                self.commit()?;
-            }
-            return Ok(());
-        }
-
-        self.commit()?;
-        let sort_names = self.st.schema.is_some();
-        let sort = !attrs.is_sorted_by_key(|(n, _)| {
-            attributes::attr_order(*n, sort_names)
-        });
-        if sort {
-            self.tag_order.clear();
-            self.tag_order.extend(0..attrs.len());
-            self.tag_order.sort_unstable_by_key(|&i| {
-                (attributes::attr_order(attrs[i].0, sort_names), i)
-            });
-        }
-        for i in 0..attrs.len() {
-            let (n, v) = &attrs[if sort { self.tag_order[i] } else { i }];
-            self.events += 1;
-            if let Err(e) = self.write_attr(*n, v) {
-                self.poisoned = true;
-                return Err(e);
-            }
-        }
-        Ok(())
-    }
 }
 
 impl<S: Sink> EventSink for Writer<'_, S> {
@@ -1326,21 +692,6 @@ impl<S: Sink> EventSink for Writer<'_, S> {
 }
 
 impl<'g, S: Sink> Writer<'g, S> {
-    /// The sink, for the C API's accumulating writer.
-    #[cfg(feature = "capi")]
-    pub(crate) fn sink_mut(&mut self) -> &mut S {
-        &mut self.enc.sink_mut().sink
-    }
-
-    fn encoder(sink: S, cfg: &WriterConfig<'g>) -> BodyEncoder<FrameSink<S>> {
-        let frames = cfg.sequence == Sequence::Frames;
-        BodyEncoder::new(
-            &cfg.options,
-            cfg.deflate_level,
-            FrameSink { sink, frames, buf: Vec::new(), last: Vec::new() },
-        )
-    }
-
     fn guard<T>(
         &mut self,
         f: impl FnOnce(&mut Self) -> Result<T>,
@@ -1357,100 +708,11 @@ impl<'g, S: Sink> Writer<'g, S> {
         r
     }
 
-    fn start(&mut self) -> Result<()> {
-        if !self.started {
-            if cfg!(feature = "bit-packed")
-                && self.cfg.options.coding() == Coding::BitPacked
-            {
-                // The body continues in the header's last octet.
-                crate::header::write_header_bits(
-                    &mut self.enc,
-                    self.cfg.header,
-                    &self.cfg.options,
-                )?;
-            } else {
-                write_header(
-                    self.enc.sink_mut(),
-                    self.cfg.header,
-                    &self.cfg.options,
-                )?;
-            }
-            self.started = true;
-        }
-        Ok(())
-    }
-
-    /// The open element's name in Clark notation.
-    fn clark(&self, id: NameId) -> String {
-        alloc::format!(
-            "{{{}}}{}",
-            self.tables.uri_str(id.uri).unwrap_or(""),
-            self.tables.local_str(id.uri, id.local).unwrap_or("")
-        )
-    }
-
-    /// Counts a deviation in the open element, when counting: names
-    /// matched by a wildcard or an added production; text and ends only
-    /// through added productions.
-    fn deviated(
-        &mut self,
-        kind: DeviationKind,
-        code: EventCode,
-        name: Option<Name<'_>>,
-    ) {
-        if self.deviations.is_none() || self.st.schema.is_none() {
-            return;
-        }
-        if matches!(
-            kind,
-            DeviationKind::Text
-                | DeviationKind::EarlyEnd
-                | DeviationKind::UntypedValue
-        ) && !self.st.deviates(code)
-        {
-            return;
-        }
-        // Inside declared elements only: SVG and the like are left to
-        // built-in grammars.
-        let Some(f) = self.st.stack.last() else {
-            return;
-        };
-        if !matches!(f.kind, engine::FrameKind::Informed { .. }) {
-            return;
-        }
-        let el = self.clark(f.name);
-        let n = name
-            .map(|n| alloc::format!("{{{}}}{}", n.uri(), n.local_name()))
-            .unwrap_or_default();
-        if let Some(d) = &mut self.deviations {
-            d.add(kind, &el, &n);
-        }
-    }
-
     fn informed_non_strict(&self) -> bool {
         !self.cfg.options.strict()
             && matches!(
                 self.st.stack.last().map(|f| f.kind),
                 Some(engine::FrameKind::Informed { .. })
             )
-    }
-
-    /// The HTML parser has the whole tag and supplies its attributes
-    /// in wire order. It can lend their values until they are written.
-    #[cfg(all(feature = "html5ever", feature = "xhtml5"))]
-    pub(crate) fn parsed_tag<'a>(
-        &mut self,
-        name: Name<'_>,
-        attrs: impl Iterator<Item = (&'a str, alloc::borrow::Cow<'a, str>)>,
-    ) -> Result<()> {
-        let (term, code) = self.start_production(name)?;
-        self.open_element(term, code, Some(name))?;
-        self.unmarked = None; // the last commit's element is not this one
-        self.events += 1;
-        for (local, value) in attrs {
-            self.write_attr(Name::local(local), &Value::Str(&value))?;
-            self.events += 1;
-        }
-        Ok(())
     }
 }

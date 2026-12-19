@@ -62,8 +62,9 @@ works, how the code is laid out, how to build and test it, the decisions already
 | `src/coding/block.rs` | Pre-compression and compression: blocks, channels, DEFLATE (feature `compression`) |
 | `src/options.rs`, `src/header.rs`, `src/header/options_doc.rs` | Stream options, header and cookie, options document codec |
 | `src/engine.rs`, `src/engine/` | Shared grammar state and transitions. `codes.rs` builds and caches event code tables, `wire.rs` codes events and values, `probe.rs` handles tentative string table additions |
-| `src/reader.rs`, `src/reader/` | EXI reader API and bulk decoding. `delivery.rs` returns or queues events, `decode.rs` reads headers and events, `session.rs` applies productions and resolves names, `input.rs` handles buffering and frame boundaries, `blocks.rs` reads compressed blocks |
-| `src/writer.rs`, `src/writer/` | EXI writer API and framing. `canonical.rs` handles text and xml:space, `body.rs` dispatches events, `attributes.rs` writes pending start tags, `wire.rs` matches productions and writes codes, names and values |
+| `src/reader.rs`, `src/writer.rs` | EXI stream types, construction, reset and event traits. Each has a `config.rs` for its configuration methods |
+| `src/reader/` | `input.rs` feeds the ring and tracks frame boundaries. `delivery.rs` returns or queues events for `next`, `bulk.rs` implements `decode_all` and `drain`, `decode.rs` reads headers and events, `session.rs` applies productions and resolves names, `blocks.rs` reads compressed blocks |
+| `src/writer/` | `body.rs` dispatches events, `canonical.rs` handles text and `xml:space`, `tag.rs` accepts complete start tags, `attributes.rs` writes pending tags, `wire.rs` writes codes, names and values, `output.rs` handles the sink and frames, `deviations.rs` counts schema deviations |
 | `src/canonical.rs` | Canonical EXI rules, value normalization, EXIficient differences |
 | `src/grammar/` | Built-in and schema-informed grammars, `.exig` reading and writing, code-table cache; `components.rs` turns schema components into grammars for both the XSD compiler and `dom::learn` |
 | `src/strings.rs`, `src/strings/hash.rs`, `src/tables.rs` | Global string pool and per-stream string tables |

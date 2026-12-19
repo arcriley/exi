@@ -315,7 +315,7 @@ Pull and bulk delivery share [one grammar transition](src/reader/session.rs#L55)
 Local value hits use [one partition lookup](src/coding/names.rs#L366).
 
 Use `next()` for metadata or individual events, `decode_all` for a complete
-slice and [`drain`](src/reader.rs#L868) to send buffered events to a sink.
+slice and [`drain`](src/reader/bulk.rs#L97) to send buffered events to a sink.
 The CLI now uses bulk delivery. The generic `transcode` loop still uses
 `next()`. The bulk loop borrows the ring's two slices and returns to
 `next()` for incomplete events, new names needing a probe, spilled input,

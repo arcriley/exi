@@ -10,9 +10,7 @@
 //
 //! Pending start tags, namespace bindings, and attribute value coding.
 
-use super::{
-    DeviationKind, Pending, WriteCode, Writer, XSI_NS, state, unencodable,
-};
+use super::{DeviationKind, Pending, WriteCode, Writer, state, unencodable};
 use crate::coding::{Sink, names};
 use crate::engine::{self, Prepared, Slot, err};
 use crate::event::NsDecl;
@@ -21,6 +19,8 @@ use crate::grammar::{EventCode, Terminal};
 use crate::name::Name;
 use crate::value::{OwnedValue, Value};
 use crate::{ErrorKind, NameId, OwnedName, Result};
+
+const XSI_NS: &str = "http://www.w3.org/2001/XMLSchema-instance";
 
 pub(super) fn attr_order(name: Name<'_>, sort_names: bool) -> (u8, &str, &str) {
     let priority = match (name.uri(), name.local_name()) {

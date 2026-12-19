@@ -35,7 +35,7 @@ impl Spill {
     fn is_empty(&self) -> bool {
         self.len() == 0
     }
-    pub(super) fn extend(&mut self, d: &[u8]) {
+    fn extend(&mut self, d: &[u8]) {
         self.buf.extend_from_slice(d);
     }
     fn consume(&mut self, n: usize) {
@@ -72,6 +72,174 @@ pub(super) fn input_view<'a, const N: usize>(
 }
 
 impl<'g, const N: usize> Reader<'g, N> {
+    /// Copies as much of `data` as fits into the ring and returns how
+    /// much. The caller's buffer is free as soon as this returns; feed
+    /// the rest after calling `next`.
+    ///
+    /// ```
+    /// use exi::{Coding, EventSink, Header, Options, OwnedEvent, OwnedValue, Reader, ReaderConfig, Step, Writer, WriterConfig};
+    /// # use exi::{grammar::GrammarSet, strings::{GlobalConfig, GlobalStrings}};
+    /// # let strings = GlobalStrings::new(GlobalConfig::new())?;
+    /// # let set = GrammarSet::schemaless();
+    /// # let grammars = set.attach(&strings)?;
+    /// let byte = Options::builder().coding(Coding::ByteAligned).build()?;
+    /// let text = "x".repeat(300);
+    /// let mut w = Writer::new(Vec::new(), WriterConfig::new(byte.clone(), &grammars).header(Header::Bare { cookie: false }))?;
+    /// w.start_element("a")?;
+    /// w.text(text.as_str())?;
+    /// w.end_element()?;
+    /// w.end_document()?;
+    /// let stream = w.into_sink();
+    ///
+    /// let mut r = Reader::<64>::new(ReaderConfig::new(&grammars).options(byte))?;
+    /// let mut rest = &stream[..];
+    /// let n = r.feed(rest);
+    /// assert_eq!(n, 64);                                       // only the ring's worth
+    /// rest = &rest[n..];
+    /// let mut events = Vec::new();
+    /// loop {
+    ///     rest = &rest[r.feed(rest)..];
+    ///     if rest.is_empty() { r.end_input(); }
+    ///     match r.next()? {
+    ///         Step::Event(e, _) => events.push(e.to_owned()),
+    ///         Step::NeedInput => {}
+    ///         Step::End => break,
+    ///     }
+    /// }
+    /// assert_eq!(events[2], OwnedEvent::Characters(OwnedValue::Str(text.into())));
+    /// # Ok::<(), exi::Error>(())
+    /// ```
+    pub fn feed(&mut self, data: &[u8]) -> usize {
+        let n = if self.spilling {
+            self.spill.extend(data);
+            data.len()
+        } else {
+            self.ring.feed(data)
+        };
+        self.fed += n as u64;
+        n
+    }
+    /// Contiguous free input space to read into directly. Call
+    /// [`Self::commit`] with the number of bytes read.
+    ///
+    /// ```
+    /// use exi::{Coding, Event, Options, Reader, ReaderConfig, Step};
+    /// # use exi::{grammar::GrammarSet, strings::{GlobalConfig, GlobalStrings}};
+    /// # let strings = GlobalStrings::new(GlobalConfig::new())?;
+    /// # let set = GrammarSet::schemaless();
+    /// # let grammars = set.attach(&strings)?;
+    /// let options = Options::builder().coding(Coding::ByteAligned).build()?;
+    /// let mut reader = Reader::<64>::new(ReaderConfig::new(&grammars).options(options.clone()))?;
+    /// assert!(reader.options().is_none());
+    /// let document = [0x80, 0x01, 0x02, b'a', 0x00];
+    /// reader.buffer()[..document.len()].copy_from_slice(&document);
+    /// reader.commit(document.len());
+    /// reader.end_input();
+    /// assert!(matches!(reader.next()?, Step::Event(Event::StartDocument, _)));
+    /// assert_eq!(reader.options(), Some(&options));
+    /// assert_eq!(reader.position().byte, 1);
+    /// assert!(matches!(reader.next()?, Step::Event(Event::StartElement(_), _)));
+    /// assert_eq!(reader.depth(), 1);
+    /// assert!(matches!(reader.next()?, Step::Event(Event::EndElement(_), _)));
+    /// assert_eq!(reader.depth(), 0);
+    /// # Ok::<(), exi::Error>(())
+    /// ```
+    pub fn buffer(&mut self) -> &mut [u8] {
+        self.ring.buffer()
+    }
+    /// Makes `n` octets written into `buffer()` visible to `next`.
+    ///
+    /// ```
+    /// use exi::{Coding, Event, Options, Reader, ReaderConfig, Step};
+    /// # use exi::{grammar::GrammarSet, strings::{GlobalConfig, GlobalStrings}};
+    /// # let strings = GlobalStrings::new(GlobalConfig::new())?;
+    /// # let set = GrammarSet::schemaless();
+    /// # let grammars = set.attach(&strings)?;
+    /// let byte = Options::builder().coding(Coding::ByteAligned).build()?;
+    /// let mut r = Reader::<64>::new(ReaderConfig::new(&grammars).options(byte))?;
+    /// // <a/> in two pieces. Octets written but not committed are not read.
+    /// r.buffer()[0] = 0x80;
+    /// assert!(matches!(r.next()?, Step::NeedInput));
+    /// r.commit(1);
+    /// assert!(matches!(r.next()?, Step::Event(Event::StartDocument, _)));
+    /// r.buffer()[..4].copy_from_slice(&[0x01, 0x02, b'a', 0x00]);
+    /// r.commit(4);
+    /// r.end_input();
+    /// assert!(matches!(r.next()?, Step::Event(Event::StartElement(n), _) if n.local_name() == "a"));
+    /// # Ok::<(), exi::Error>(())
+    /// ```
+    pub fn commit(&mut self, n: usize) {
+        self.ring.commit(n);
+        self.fed += n as u64;
+        if self.spilling {
+            let (a, b) = self.ring.filled();
+            self.spill.extend(a);
+            self.spill.extend(b);
+            self.ring.clear();
+        }
+    }
+    /// `Sequence::Frames`: the octets fed since the last call complete
+    /// one frame.
+    ///
+    /// ```
+    /// use exi::{Coding, Event, EventSink, Header, Options, Reader, ReaderConfig, Sequence, Step, Writer, WriterConfig};
+    /// # use exi::{grammar::GrammarSet, strings::{GlobalConfig, GlobalStrings}};
+    /// # let strings = GlobalStrings::new(GlobalConfig::new())?;
+    /// # let set = GrammarSet::schemaless();
+    /// # let grammars = set.attach(&strings)?;
+    /// let frag = Options::builder().coding(Coding::ByteAligned).fragment(true).build()?;
+    /// let cfg = WriterConfig::new(frag.clone(), &grammars)
+    ///     .header(Header::Bare { cookie: false })
+    ///     .sequence(Sequence::Frames);
+    /// let mut w = Writer::new(Vec::new(), cfg)?;
+    /// let mut frames = Vec::new();
+    /// for body in ["one", "two"] {
+    ///     w.start_element("m")?;
+    ///     w.text(body)?;
+    ///     w.end_element()?;
+    ///     frames.push(w.end_frame()?.to_vec());
+    /// }
+    ///
+    /// let cfg = ReaderConfig::new(&grammars).options(frag).sequence(Sequence::Frames);
+    /// let mut r: Reader = Reader::new(cfg)?;
+    /// let mut texts = Vec::new();
+    /// for f in &frames {
+    ///     r.feed(f);
+    ///     r.end_frame();
+    ///     while let Step::Event(e, _) = r.next()? {           // to NeedInput
+    ///         if let Event::Characters(v) = e { texts.push(v.as_str().unwrap().to_owned()); }
+    ///     }
+    /// }
+    /// r.end_input();
+    /// assert!(matches!(r.next()?, Step::End));                 // no ED: a libexi convention
+    /// assert_eq!(texts, ["one", "two"]);
+    /// # Ok::<(), exi::Error>(())
+    /// ```
+    pub fn end_frame(&mut self) {
+        self.frame_ends.push_back(self.fed);
+    }
+    /// No more input will come.
+    ///
+    /// ```
+    /// use exi::{Coding, Event, Options, Reader, ReaderConfig, Step};
+    /// # use exi::{grammar::GrammarSet, strings::{GlobalConfig, GlobalStrings}};
+    /// # let strings = GlobalStrings::new(GlobalConfig::new())?;
+    /// # let set = GrammarSet::schemaless();
+    /// # let grammars = set.attach(&strings)?;
+    /// let byte = Options::builder().coding(Coding::ByteAligned).build()?;
+    /// let mut r: Reader = Reader::new(ReaderConfig::new(&grammars).options(byte))?;
+    /// r.feed(&[0x80, 0x01, 0x02, b'a', 0x00]);
+    /// while let Step::Event(..) = r.next()? {}
+    /// // After ED, `End` waits for the end of input.
+    /// assert!(matches!(r.next()?, Step::NeedInput));
+    /// r.end_input();
+    /// assert!(matches!(r.next()?, Step::End));
+    /// # Ok::<(), exi::Error>(())
+    /// ```
+    pub fn end_input(&mut self) {
+        self.ended = true;
+    }
+
     /// The most input one incomplete event may hold (module docs): the
     /// longest string value in UTF-8, or the longest binary value, with
     /// room for the event's code and names.

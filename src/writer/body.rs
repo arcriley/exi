@@ -11,7 +11,8 @@
 
 use alloc::vec::Vec;
 
-use super::{DeviationKind, Pending, Writer, is_xmlns, state, unencodable};
+use super::tag::is_xmlns;
+use super::{DeviationKind, Pending, Writer, state, unencodable};
 #[cfg(feature = "compression")]
 use crate::coding::body::BodyEncoder;
 use crate::coding::datatypes::write_string;

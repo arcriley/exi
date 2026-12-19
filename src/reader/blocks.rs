@@ -12,7 +12,9 @@
 
 use alloc::string::String;
 
-use super::{Out, Reader, input_view, out_val};
+use super::Reader;
+use super::delivery::{Out, out_val};
+use super::input::input_view;
 use crate::coding::{Decoder, body::BodyDecoder};
 use crate::engine::{self, Probe, err};
 use crate::grammar::Terminal;

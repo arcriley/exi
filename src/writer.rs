@@ -93,11 +93,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::coding::body::BodyEncoder;
-use crate::coding::datatypes::write_string;
-use crate::coding::{Encoder, Sink, names};
-use crate::engine::{
-    self, Prepared, Slot, State, Top, WriteCode, check_options, err,
-};
+use crate::coding::{Encoder, Sink};
+use crate::engine::{self, State, WriteCode, check_options, err};
 use crate::error::Position;
 use crate::event::{Event, NsDecl};
 use crate::grammar::informed::ElementId;
@@ -108,9 +105,17 @@ use crate::reader::Sequence;
 use crate::stream::EventSink;
 use crate::tables::{NameCache, SessionTables};
 use crate::value::{OwnedValue, Value};
-use crate::{Coding, ErrorKind, Limits, NameId, Options, Preserve, Result};
+use crate::{Coding, ErrorKind, Limits, NameId, Options, Result};
 
+// EventSink::event enters handle in canonical.rs. After any text
+// buffering, handle_event in body.rs dispatches the event. It shares
+// the wire.rs coding methods with the start tag writer in attributes.rs.
 mod attributes;
+mod body;
+mod canonical;
+mod wire;
+
+use canonical::{CText, CanonicalElement};
 
 const XSI_NS: &str = "http://www.w3.org/2001/XMLSchema-instance";
 const XMLNS_NS: &str = "http://www.w3.org/2000/xmlns/";
@@ -806,19 +811,6 @@ pub struct Writer<'g, S: Sink> {
     canonical_elements: Vec<CanonicalElement>,
 }
 
-struct CanonicalElement {
-    has_child: bool,
-    preserve_space: bool,
-}
-
-/// Canonical EXI: character data waiting for the next event. One value
-/// stays as given (a typed value keeps all it holds); runs that merge
-/// are text.
-enum CText {
-    Text(String),
-    Value(crate::OwnedValue),
-}
-
 /// The sink as the encoder sees it: with `Sequence::Frames` output
 /// collects in a frame buffer and reaches the sink at `end_frame`.
 struct FrameSink<S: Sink> {
@@ -1258,411 +1250,6 @@ impl<'g, S: Sink> Writer<'g, S> {
     pub fn into_sink(self) -> S {
         self.enc.into_sink().sink
     }
-}
-
-impl<S: Sink> EventSink for Writer<'_, S> {
-    fn event(&mut self, ev: &Event<'_>) -> Result<()> {
-        self.guard(|w| w.handle(ev))
-    }
-}
-
-impl<'g, S: Sink> Writer<'g, S> {
-    /// The sink, for the C API's accumulating writer.
-    #[cfg(feature = "capi")]
-    pub(crate) fn sink_mut(&mut self) -> &mut S {
-        &mut self.enc.sink_mut().sink
-    }
-
-    fn encoder(sink: S, cfg: &WriterConfig<'g>) -> BodyEncoder<FrameSink<S>> {
-        let frames = cfg.sequence == Sequence::Frames;
-        BodyEncoder::new(
-            &cfg.options,
-            cfg.deflate_level,
-            FrameSink { sink, frames, buf: Vec::new(), last: Vec::new() },
-        )
-    }
-
-    fn guard<T>(
-        &mut self,
-        f: impl FnOnce(&mut Self) -> Result<T>,
-    ) -> Result<T> {
-        if self.poisoned {
-            return Err(state("the writer is poisoned by an earlier error"));
-        }
-        let r = f(self);
-        if let Err(e) = &r {
-            if e.is_fatal() {
-                self.poisoned = true;
-            }
-        }
-        r
-    }
-
-    fn start(&mut self) -> Result<()> {
-        if !self.started {
-            if cfg!(feature = "bit-packed")
-                && self.cfg.options.coding() == Coding::BitPacked
-            {
-                // The body continues in the header's last octet.
-                crate::header::write_header_bits(
-                    &mut self.enc,
-                    self.cfg.header,
-                    &self.cfg.options,
-                )?;
-            } else {
-                write_header(
-                    self.enc.sink_mut(),
-                    self.cfg.header,
-                    &self.cfg.options,
-                )?;
-            }
-            self.started = true;
-        }
-        Ok(())
-    }
-
-    /// Writes the value of an AT or CH event, the last part of the
-    /// event. With pre-compression and compression the value waits for
-    /// the end of its block, and the block closes when it holds
-    /// `blockSize` values (EXI §9.1).
-    fn value(
-        &mut self,
-        name: NameId,
-        v: Prepared,
-        prefixes: bool,
-    ) -> Result<()> {
-        let v = match v {
-            _ if self.cfg.canonical => {
-                crate::canonical::value(v, self.cfg.utc_time)
-            }
-            // As EXIficient: 24:00:00 is written as 00:00:00 of the
-            // next day.
-            Prepared::DateTime(d) if d.hour == 24 => {
-                Prepared::DateTime(crate::canonical::hour_24(d))
-            }
-            v => v,
-        };
-        match &mut self.enc {
-            #[cfg(feature = "compression")]
-            BodyEncoder::Block(b) => {
-                if b.defer(name, v, prefixes) {
-                    b.close(&mut self.tables)?;
-                }
-                Ok(())
-            }
-            _ => engine::emit_value(
-                &mut self.enc,
-                &mut self.tables,
-                name,
-                &v,
-                prefixes,
-            ),
-        }
-    }
-
-    fn write_code(&mut self, matched: WriteCode) -> Result<()> {
-        for (&part, width) in matched.code.parts().iter().zip(matched.widths) {
-            self.enc.nbit(crate::coding::Channel::Structure, part, width)?;
-        }
-        Ok(())
-    }
-
-    fn find(&self, t: Terminal) -> Result<Option<WriteCode>> {
-        let table = self.st.table()?;
-        Ok(table.matched(t))
-    }
-
-    /// The production for a name: SE or AT with the name, then its URI,
-    /// then any name.
-    fn match_name(
-        &mut self,
-        uri: &str,
-        local: &str,
-        se: bool,
-    ) -> Result<Option<(Terminal, WriteCode)>> {
-        let table = self.st.table()?;
-        #[cfg(feature = "std")]
-        let id = self
-            .st
-            .schema
-            .and_then(|_| self.cfg.grammars.set().name_id(uri, local));
-        #[cfg(not(feature = "std"))]
-        let id: Option<NameId> = None;
-        let u = id.map(|n| n.uri).or_else(|| self.tables.find_uri_str(uri));
-        if let Some(id) = id.or_else(|| {
-            let owner =
-                if se { None } else { self.st.stack.last().map(|f| f.name) };
-            self.name_cache.find(&self.tables, owner, u?, local).map(|n| n.0)
-        }) {
-            let t = if se { Terminal::SE(id) } else { Terminal::AT(id) };
-            if let Some(c) = table.matched(t) {
-                return Ok(Some((t, c)));
-            }
-        }
-        if let Some(u) = u {
-            let t = if se { Terminal::SeUri(u) } else { Terminal::AtUri(u) };
-            if let Some(c) = table.matched(t) {
-                return Ok(Some((t, c)));
-            }
-        }
-        let t = if se { Terminal::SeAny } else { Terminal::AtAny };
-        Ok(table.matched(t).map(|c| (t, c)))
-    }
-
-    /// Writes the name part of an SE or AT event; returns its numbers.
-    fn write_name(
-        &mut self,
-        t: Terminal,
-        n: Name<'_>,
-    ) -> Result<(NameId, Option<u32>)> {
-        let prefixes = self.st.prefixes();
-        let id = match t {
-            Terminal::SE(id) | Terminal::AT(id) => {
-                if prefixes {
-                    names::write_prefix(
-                        &mut self.enc,
-                        &self.tables,
-                        id.uri,
-                        n.prefix(),
-                    )?;
-                }
-                id
-            }
-            Terminal::SeUri(u) | Terminal::AtUri(u) => {
-                let local = names::write_local(
-                    &mut self.enc,
-                    &mut self.tables,
-                    u,
-                    n.local_name(),
-                )?;
-                if prefixes {
-                    names::write_prefix(
-                        &mut self.enc,
-                        &self.tables,
-                        u,
-                        n.prefix(),
-                    )?;
-                }
-                NameId { uri: u, local }
-            }
-            _ => names::write_name(
-                &mut self.enc,
-                &mut self.tables,
-                n,
-                prefixes,
-            )?,
-        };
-        let p = if prefixes {
-            n.prefix().and_then(|p| {
-                (0..self.tables.prefix_count(id.uri))
-                    .find(|i| self.tables.prefix_str(id.uri, *i) == Some(p))
-            })
-        } else {
-            None
-        };
-        Ok((id, p))
-    }
-
-    /// The added production with terminal `t` and a code of `len`
-    /// parts, in the current state (non-strict informed states).
-    fn find_added(&self, t: Terminal, len: u8) -> Result<Option<WriteCode>> {
-        let table = self.st.table()?;
-        Ok(table.matched_with_len(t, len))
-    }
-
-    /// The open element's name in Clark notation.
-    fn clark(&self, id: NameId) -> String {
-        alloc::format!(
-            "{{{}}}{}",
-            self.tables.uri_str(id.uri).unwrap_or(""),
-            self.tables.local_str(id.uri, id.local).unwrap_or("")
-        )
-    }
-
-    /// Counts a deviation in the open element, when counting: names
-    /// matched by a wildcard or an added production; text and ends only
-    /// through added productions.
-    fn deviated(
-        &mut self,
-        kind: DeviationKind,
-        code: EventCode,
-        name: Option<Name<'_>>,
-    ) {
-        if self.deviations.is_none() || self.st.schema.is_none() {
-            return;
-        }
-        if matches!(
-            kind,
-            DeviationKind::Text
-                | DeviationKind::EarlyEnd
-                | DeviationKind::UntypedValue
-        ) && !self.st.deviates(code)
-        {
-            return;
-        }
-        // Inside declared elements only: SVG and the like are left to
-        // built-in grammars.
-        let Some(f) = self.st.stack.last() else {
-            return;
-        };
-        if !matches!(f.kind, engine::FrameKind::Informed { .. }) {
-            return;
-        }
-        let el = self.clark(f.name);
-        let n = name
-            .map(|n| alloc::format!("{{{}}}{}", n.uri(), n.local_name()))
-            .unwrap_or_default();
-        if let Some(d) = &mut self.deviations {
-            d.add(kind, &el, &n);
-        }
-    }
-
-    fn informed_non_strict(&self) -> bool {
-        !self.cfg.options.strict()
-            && matches!(
-                self.st.stack.last().map(|f| f.kind),
-                Some(engine::FrameKind::Informed { .. })
-            )
-    }
-
-    fn handle(&mut self, ev: &Event<'_>) -> Result<()> {
-        if !self.cfg.canonical {
-            return self.handle_event(ev);
-        }
-        // Canonical EXI: text waits, so that runs merge and whitespace
-        // can be judged.
-        match ev {
-            Event::Characters(v) => {
-                self.ctext = Some(match self.ctext.take() {
-                    None if matches!(v, Value::Str(_)) => {
-                        CText::Text(engine::lexical_string(v)?)
-                    }
-                    None => CText::Value(v.to_owned()),
-                    Some(CText::Text(mut s)) => {
-                        s.push_str(&engine::lexical_string(v)?);
-                        CText::Text(s)
-                    }
-                    Some(CText::Value(o)) => {
-                        let mut s = engine::lexical_string(&o.as_value())?;
-                        s.push_str(&engine::lexical_string(v)?);
-                        CText::Text(s)
-                    }
-                });
-                return Ok(());
-            }
-            // A comment or PI the options leave out is not there: text
-            // around it is one.
-            Event::Comment(_)
-                if !self
-                    .cfg
-                    .options
-                    .preserve()
-                    .contains(Preserve::COMMENTS) =>
-            {
-                return Ok(());
-            }
-            Event::ProcessingInstruction { .. }
-                if !self.cfg.options.preserve().contains(Preserve::PIS) =>
-            {
-                return Ok(());
-            }
-            _ => self.flush_text(ev)?,
-        }
-        match ev {
-            Event::StartElement(_) => {
-                let preserve_space =
-                    self.canonical_elements.last_mut().is_some_and(|parent| {
-                        parent.has_child = true;
-                        parent.preserve_space
-                    });
-                self.handle_event(ev)?;
-                self.canonical_elements.push(CanonicalElement {
-                    has_child: false,
-                    preserve_space,
-                });
-                Ok(())
-            }
-            Event::Attribute(n, v)
-                if n.is("http://www.w3.org/XML/1998/namespace", "space") =>
-            {
-                let preserve = engine::lexical_string(v)? == "preserve";
-                self.handle_event(ev)?;
-                if let Some(element) = self.canonical_elements.last_mut() {
-                    element.preserve_space = preserve;
-                }
-                Ok(())
-            }
-            Event::EndElement(_) => {
-                self.handle_event(ev)?;
-                self.canonical_elements.pop();
-                Ok(())
-            }
-            _ => self.handle_event(ev),
-        }
-    }
-
-    /// Canonical EXI: writes the waiting text before `next`, unless it
-    /// is empty, or only whitespace in element content (C14N §4.3).
-    fn flush_text(&mut self, next: &Event<'_>) -> Result<()> {
-        let t = match self.ctext.take() {
-            None => return Ok(()),
-            Some(CText::Value(o)) => {
-                return self.handle_event(&Event::Characters(o.as_value()));
-            }
-            Some(CText::Text(t)) => t,
-        };
-        if t.is_empty() {
-            return Ok(());
-        }
-        let blank = t.chars().all(|c| matches!(c, ' ' | '\t' | '\n' | '\r'));
-        let element = self.canonical_elements.last();
-        if blank && !element.is_some_and(|e| e.preserve_space) {
-            let element_content =
-                matches!(next, Event::StartElement(_))
-                    || element.is_some_and(|e| e.has_child);
-            if element_content {
-                return Ok(());
-            }
-        }
-        self.handle_event(&Event::Characters(Value::Str(&t)))
-    }
-
-    fn handle_event(&mut self, ev: &Event<'_>) -> Result<()> {
-        match ev {
-            Event::StartDocument => {
-                if self.started {
-                    return Err(state("StartDocument after other events"));
-                }
-                self.start()
-            }
-            Event::EndDocument => self.end_doc(),
-            _ => {
-                self.start()?;
-                if self.st.top == Top::Done {
-                    return Err(state("event after EndDocument"));
-                }
-                self.events += 1;
-                self.frame_ready = false;
-                self.body(ev)
-            }
-        }
-    }
-
-    fn start_production(
-        &mut self,
-        n: Name<'_>,
-    ) -> Result<(Terminal, WriteCode)> {
-        self.commit()?;
-        if self.st.stack.is_empty() && self.st.top == Top::End {
-            return Err(state("a second document element"));
-        }
-        let (term, code) =
-            self.match_name(n.uri(), n.local_name(), true)?.ok_or_else(
-                || unencodable("no production for this element here"),
-            )?;
-        self.st.check_depth()?;
-        Ok((term, code))
-    }
 
     /// Supplies one complete opening tag with namespace declarations
     /// and typed attributes. Borrows the fields for this call. The
@@ -1730,6 +1317,123 @@ impl<'g, S: Sink> Writer<'g, S> {
         }
         Ok(())
     }
+}
+
+impl<S: Sink> EventSink for Writer<'_, S> {
+    fn event(&mut self, ev: &Event<'_>) -> Result<()> {
+        self.guard(|w| w.handle(ev))
+    }
+}
+
+impl<'g, S: Sink> Writer<'g, S> {
+    /// The sink, for the C API's accumulating writer.
+    #[cfg(feature = "capi")]
+    pub(crate) fn sink_mut(&mut self) -> &mut S {
+        &mut self.enc.sink_mut().sink
+    }
+
+    fn encoder(sink: S, cfg: &WriterConfig<'g>) -> BodyEncoder<FrameSink<S>> {
+        let frames = cfg.sequence == Sequence::Frames;
+        BodyEncoder::new(
+            &cfg.options,
+            cfg.deflate_level,
+            FrameSink { sink, frames, buf: Vec::new(), last: Vec::new() },
+        )
+    }
+
+    fn guard<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        if self.poisoned {
+            return Err(state("the writer is poisoned by an earlier error"));
+        }
+        let r = f(self);
+        if let Err(e) = &r {
+            if e.is_fatal() {
+                self.poisoned = true;
+            }
+        }
+        r
+    }
+
+    fn start(&mut self) -> Result<()> {
+        if !self.started {
+            if cfg!(feature = "bit-packed")
+                && self.cfg.options.coding() == Coding::BitPacked
+            {
+                // The body continues in the header's last octet.
+                crate::header::write_header_bits(
+                    &mut self.enc,
+                    self.cfg.header,
+                    &self.cfg.options,
+                )?;
+            } else {
+                write_header(
+                    self.enc.sink_mut(),
+                    self.cfg.header,
+                    &self.cfg.options,
+                )?;
+            }
+            self.started = true;
+        }
+        Ok(())
+    }
+
+    /// The open element's name in Clark notation.
+    fn clark(&self, id: NameId) -> String {
+        alloc::format!(
+            "{{{}}}{}",
+            self.tables.uri_str(id.uri).unwrap_or(""),
+            self.tables.local_str(id.uri, id.local).unwrap_or("")
+        )
+    }
+
+    /// Counts a deviation in the open element, when counting: names
+    /// matched by a wildcard or an added production; text and ends only
+    /// through added productions.
+    fn deviated(
+        &mut self,
+        kind: DeviationKind,
+        code: EventCode,
+        name: Option<Name<'_>>,
+    ) {
+        if self.deviations.is_none() || self.st.schema.is_none() {
+            return;
+        }
+        if matches!(
+            kind,
+            DeviationKind::Text
+                | DeviationKind::EarlyEnd
+                | DeviationKind::UntypedValue
+        ) && !self.st.deviates(code)
+        {
+            return;
+        }
+        // Inside declared elements only: SVG and the like are left to
+        // built-in grammars.
+        let Some(f) = self.st.stack.last() else {
+            return;
+        };
+        if !matches!(f.kind, engine::FrameKind::Informed { .. }) {
+            return;
+        }
+        let el = self.clark(f.name);
+        let n = name
+            .map(|n| alloc::format!("{{{}}}{}", n.uri(), n.local_name()))
+            .unwrap_or_default();
+        if let Some(d) = &mut self.deviations {
+            d.add(kind, &el, &n);
+        }
+    }
+
+    fn informed_non_strict(&self) -> bool {
+        !self.cfg.options.strict()
+            && matches!(
+                self.st.stack.last().map(|f| f.kind),
+                Some(engine::FrameKind::Informed { .. })
+            )
+    }
 
     /// The HTML parser has the whole tag and supplies its attributes
     /// in wire order. It can lend their values until they are written.
@@ -1749,301 +1453,4 @@ impl<'g, S: Sink> Writer<'g, S> {
         }
         Ok(())
     }
-
-    fn body(&mut self, ev: &Event<'_>) -> Result<()> {
-        match *ev {
-            Event::StartElement(n) => {
-                let (term, code) = self.start_production(n)?;
-                let decl = if self.cfg.options.strict() {
-                    let id = match term {
-                        Terminal::SE(id) => id,
-                        _ => self.tables.find_name(n.uri(), n.local_name())
-                            .unwrap_or(NameId { uri: u32::MAX, local: u32::MAX }),
-                    };
-                    self.st.child_for(term, code.code, id)
-                } else {
-                    None
-                };
-                self.pending = Some(Pending {
-                    name: (!matches!(term, Terminal::SE(_)) || self.st.prefixes()
-                        || self.cfg.options.self_contained()).then(|| n.to_owned()),
-                    term,
-                    code,
-                    decl,
-                    ns: Vec::new(),
-                    attrs: core::mem::take(&mut self.spare_attrs),
-                });
-                Ok(())
-            }
-            Event::Attribute(n, v) => {
-                if let Some(prefix) = is_xmlns(n) {
-                    let uri = engine::lexical_string(&v)?;
-                    return self.body(&Event::Namespace(NsDecl {
-                        prefix,
-                        uri: &uri,
-                        local_element_ns: false,
-                    }));
-                }
-                if let Some(p) = &self.pending {
-                    self.check_pending_attr(p, n, &v)?;
-                    let owned = (n.to_owned(), v.to_owned());
-                    self.pending
-                        .as_mut()
-                        .expect("checked above")
-                        .attrs
-                        .push(owned);
-                    return Ok(());
-                }
-                if self.in_start && !self.st.stack.is_empty() {
-                    return self.write_attr(n, &v);
-                }
-                Err(state("attribute after content, or outside an element"))
-            }
-            Event::Namespace(ns) => {
-                if let Some(p) = &mut self.pending {
-                    p.ns.push((ns.prefix.into(), ns.uri.into()));
-                    return Ok(());
-                }
-                if self.in_start && !self.st.stack.is_empty() {
-                    self.bindings.push((
-                        ns.prefix.into(),
-                        ns.uri.into(),
-                        self.st.depth(),
-                    ));
-                    if self.st.prefixes() {
-                        // As in a buffered start tag: the first NS
-                        // event for the element's own prefix and URI.
-                        let local =
-                            self.unmarked.as_ref().is_some_and(|(p, u)| {
-                                p == ns.prefix && u == ns.uri
-                            });
-                        if local {
-                            self.unmarked = None;
-                        }
-                        return self.write_ns(ns.prefix, ns.uri, local);
-                    }
-                    return Ok(());
-                }
-                Err(state(
-                    "namespace declaration after content, or outside an element",
-                ))
-            }
-            Event::Characters(v) => {
-                self.commit()?;
-                if self.st.stack.is_empty() {
-                    return Err(state(
-                        "character data outside the document element",
-                    ));
-                }
-                let code = match self.find(Terminal::CH)? {
-                    Some(c) => c,
-                    // Rule 8: indentation in element-only content.
-                    None if self.st.schema.is_some() && is_whitespace(&v) => {
-                        return Ok(());
-                    }
-                    None => {
-                        return Err(unencodable(
-                            "no production for character data here",
-                        ));
-                    }
-                };
-                let slot = self.st.ch_slot(code.code);
-                let (code, prepared) =
-                    match engine::prepare(self.st.schema, slot, &v) {
-                        Ok(p) => (code, p),
-                        // Not strict: a value its type cannot hold goes
-                        // as CH [untyped value].
-                        Err(e)
-                            if e.kind() == ErrorKind::Unencodable
-                                && self.informed_non_strict() =>
-                        {
-                            let c =
-                                self.find_added(Terminal::CH, 2)?.ok_or(e)?;
-                            (c, engine::prepare(None, Slot::Str, &v)?)
-                        }
-                        Err(e) => return Err(e),
-                    };
-                let name = self.st.stack.last().expect("checked above").name;
-                self.deviated(DeviationKind::Text, code.code, None);
-                self.write_code(code)?;
-                self.value(name, prepared, false)?;
-                self.st.on_ch(code.code)?;
-                self.in_start = false;
-                Ok(())
-            }
-            Event::EndElement(n) => {
-                self.commit()?;
-                let f = *self.st.stack.last().ok_or_else(|| {
-                    state("end_element with no element open")
-                })?;
-                if !(n.uri().is_empty() && n.local_name().is_empty())
-                    && !n.is(
-                        self.tables.uri_str(f.name.uri).unwrap_or(""),
-                        self.tables
-                            .local_str(f.name.uri, f.name.local)
-                            .unwrap_or(""),
-                    )
-                {
-                    return Err(state(
-                        "EndElement names another element than the open one",
-                    ));
-                }
-                let mut end = self.find(Terminal::EE)?;
-                if end.is_none() && self.st.schema.is_some() {
-                    if let Some(code) = self.find(Terminal::CH)? {
-                        // Rule 9: supply an empty value if CH leads to
-                        // EE.
-                        let slot = self.st.ch_slot(code.code);
-                        let prepared = engine::prepare(
-                            self.st.schema,
-                            slot,
-                            &Value::Str(""),
-                        )?;
-                        if !self.st.can_end_after_characters(code.code) {
-                            return Err(unencodable(
-                                "the element cannot end here",
-                            ));
-                        }
-                        self.write_code(code)?;
-                        self.value(f.name, prepared, false)?;
-                        self.st.on_ch(code.code)?;
-                        end = self.find(Terminal::EE)?;
-                    }
-                }
-                let code = end.ok_or_else(|| {
-                    unencodable("the element cannot end here")
-                })?;
-                self.deviated(DeviationKind::EarlyEnd, code.code, None);
-                self.write_code(code)?;
-                self.st.on_ee(code.code)?;
-                if self.st.stack.is_empty() && self.st.in_sc() {
-                    // The self-contained element ended: its fragment's
-                    // ED, then back outside.
-                    let ed = self.find(Terminal::ED)?.ok_or_else(|| {
-                        err(ErrorKind::Internal, "no ED production")
-                    })?;
-                    self.write_code(ed)?;
-                    self.enc.align()?;
-                    self.tables.end_self_contained()?;
-                    self.name_cache = NameCache::new();
-                    self.st.end_sc()?;
-                }
-                let depth = self.st.depth();
-                self.bindings.retain(|(_, _, d)| *d <= depth);
-                self.in_start = false;
-                if self.st.stack.is_empty()
-                    && self.cfg.sequence == Sequence::Frames
-                {
-                    self.frame_ready = true;
-                }
-                Ok(())
-            }
-            Event::Comment(text) => {
-                self.misc(Terminal::CM, Preserve::COMMENTS, &[text])
-            }
-            Event::ProcessingInstruction { target, data } => {
-                self.misc(Terminal::PI, Preserve::PIS, &[target, data])
-            }
-            Event::Doctype(d) => self.misc(
-                Terminal::DT,
-                Preserve::DTD,
-                &[d.name, d.public_id, d.system_id, d.text],
-            ),
-            Event::EntityReference(name) => {
-                self.misc(Terminal::ER, Preserve::DTD, &[name])
-            }
-            Event::SelfContained => {
-                if !self.cfg.options.self_contained() {
-                    return Ok(());
-                }
-                let p = self.pending.as_ref().ok_or_else(|| {
-                    state("SelfContained must follow StartElement")
-                })?;
-                if !p.ns.is_empty() || !p.attrs.is_empty() {
-                    return Err(state(
-                        "SelfContained must come before namespaces and attributes",
-                    ));
-                }
-                let name = p.name.clone().expect("SC keeps the element name");
-                self.commit()?;
-                let code = self.find(Terminal::SC)?.ok_or_else(|| {
-                    err(ErrorKind::Internal, "no SC production")
-                })?;
-                self.write_code(code)?;
-                // The element again, as a fragment coded from fresh
-                // tables and grammars.
-                self.enc.align()?;
-                self.tables.begin_self_contained();
-                self.name_cache = NameCache::new();
-                self.st.begin_sc();
-                self.body(&Event::StartElement(name.as_name()))
-            }
-            Event::StartDocument | Event::EndDocument => {
-                Err(err(ErrorKind::Internal, "handled before body"))
-            }
-        }
-    }
-
-    /// CM, PI, DT, ER: dropped when the options do not keep them.
-    fn misc(
-        &mut self,
-        t: Terminal,
-        flag: Preserve,
-        texts: &[&str],
-    ) -> Result<()> {
-        if !self.cfg.options.preserve().contains(flag) {
-            return Ok(());
-        }
-        self.commit()?;
-        let code = self
-            .find(t)?
-            .ok_or_else(|| unencodable("no production for this event here"))?;
-        self.write_code(code)?;
-        for s in texts {
-            write_string(&mut self.enc, crate::coding::Channel::Structure, s)?;
-        }
-        self.st.on_misc(t, code.code)?;
-        if t != Terminal::NS && !self.st.stack.is_empty() {
-            self.in_start = false;
-        }
-        Ok(())
-    }
-
-    fn end_doc(&mut self) -> Result<()> {
-        if self.cfg.canonical {
-            self.flush_text(&Event::EndDocument)?;
-        }
-        self.start()?;
-        self.commit()?;
-        if !self.st.stack.is_empty() {
-            return Err(state("end_document while elements are open"));
-        }
-        if self.st.top == Top::Done {
-            return Err(state("end_document twice"));
-        }
-        if !self.cfg.options.fragment() && self.st.top != Top::End {
-            return Err(state("end_document before the document element"));
-        }
-        let code = self
-            .find(Terminal::ED)?
-            .ok_or_else(|| err(ErrorKind::Internal, "no ED production"))?;
-        self.write_code(code)?;
-        self.st.on_ed();
-        self.enc.align()?;
-        #[cfg(feature = "compression")]
-        if let BodyEncoder::Block(b) = &mut self.enc {
-            b.close(&mut self.tables)?;
-        }
-        self.enc.flush()?;
-        if self.cfg.sequence == Sequence::Frames {
-            self.enc.sink_mut().push_frame()?;
-        }
-        Ok(())
-    }
-}
-
-/// All XML whitespace (space, tab, line feed, carriage return), or
-/// empty.
-fn is_whitespace(v: &Value<'_>) -> bool {
-    matches!(v, Value::Str(s) if s.bytes().all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r')))
 }

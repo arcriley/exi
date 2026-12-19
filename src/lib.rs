@@ -58,6 +58,14 @@
 //!
 //! # Modules
 //!
+//! Start with [`Event`], the unit that readers and writers exchange.
+//! [`EventSource::next`] borrows one event at a time. [`EventSink::event`]
+//! accepts it. [`transcode`] connects a source to a sink.
+//!
+//! For EXI, attach a [`grammar::GrammarSet`] to [`strings::GlobalStrings`]
+//! and pass the resulting grammars to [`ReaderConfig`] or [`WriterConfig`].
+//! Each stream has its own learned productions and string tables.
+//!
 //! | Module | Holds |
 //! |---|---|
 //! | [`error`], [`limits`] | errors and limits for hostile input |
@@ -114,52 +122,59 @@ extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
 
-pub(crate) mod canonical;
-#[cfg(feature = "capi")]
-pub mod capi;
-pub mod coding;
-#[cfg(feature = "dom")]
-pub mod dom;
-mod engine;
+// Events and the interfaces shared by every format.
 pub mod error;
 pub mod event;
-pub mod grammar;
-pub mod header;
-#[cfg(feature = "html")]
-pub mod html;
-pub(crate) mod input;
-mod lexical;
 pub mod limits;
 pub mod name;
-pub mod options;
-#[cfg(feature = "python")]
-mod python;
-pub mod reader;
 pub mod stream;
-pub mod strings;
-pub(crate) mod tables;
 pub mod value;
+
+pub use error::{Error, ErrorKind, Position, Result};
+pub use event::{Doctype, Event, EventKind, EventMeta, NsDecl, OwnedEvent};
+pub use limits::Limits;
+pub use name::{AsName, GlobalName, Name, NameId, OwnedName};
+pub use stream::{EventSink, EventSource, Status, Step, transcode};
+pub use value::{
+    BinaryKind, DateTime, DateTimeKind, Decimal, Float, IntoValue, ListRef,
+    OwnedValue, Value, ValueFlags,
+};
+
+// EXI streams.
+pub mod coding;
+pub mod grammar;
+pub mod header;
+pub mod options;
+pub mod reader;
+pub mod strings;
 pub mod writer;
+
+pub use header::Header;
+pub use options::{Coding, Options, OptionsBuilder, Preserve, SchemaId};
+pub use reader::{Reader, ReaderConfig, Sequence};
+pub use writer::{DeviationKind, Deviations, Writer, WriterConfig};
+
+// Shared implementation.
+pub(crate) mod canonical;
+mod engine;
+pub(crate) mod input;
+mod lexical;
+pub(crate) mod tables;
+
+// Text formats and schema compilation.
+#[cfg(feature = "html")]
+pub mod html;
 #[cfg(feature = "xml")]
 pub mod xml;
 #[cfg(feature = "xsd")]
 pub mod xsd;
 
-pub use error::{Error, ErrorKind, Position, Result};
-pub use event::{
-    Doctype, Event, EventKind, EventMeta, NsDecl, OwnedEvent,
-};
-pub use header::Header;
-pub use limits::Limits;
-pub use name::{AsName, GlobalName, Name, NameId, OwnedName};
-pub use options::{Coding, Options, OptionsBuilder, Preserve, SchemaId};
-pub use reader::{Reader, ReaderConfig, Sequence};
-pub use stream::{
-    EventSink, EventSource, Status, Step,
-    transcode,
-};
-pub use value::{
-    BinaryKind, DateTime, DateTimeKind, Decimal, Float, IntoValue, ListRef,
-    OwnedValue, Value, ValueFlags,
-};
-pub use writer::{DeviationKind, Deviations, Writer, WriterConfig};
+// Document tree.
+#[cfg(feature = "dom")]
+pub mod dom;
+
+// Language bindings.
+#[cfg(feature = "capi")]
+pub mod capi;
+#[cfg(feature = "python")]
+mod python;

@@ -261,7 +261,7 @@ reader keeps every event in `queue` until the block's values have been
 read. The default `blockSize` is 1,000,000 values, so for these inputs
 the queue holds the whole document. Each entry is `(Out, EventMeta)`:
 96 + 40 = 136 bytes, according to `-Zprint-type-sizes`. Then
-[`step`](src/reader.rs#L1972) pops each entry and moves it into
+[`step`](src/reader/delivery.rs#L235) pops each entry and moves it into
 `self.out`, which drops the previous one.
 
 The profile below `drain` for compressed orders in wasm:
@@ -300,7 +300,7 @@ three times bit-packed decoding toward the cost of inflating.
 
 1. E3: small, measured, and every `transcode` user gains. Done.
 2. The compact block queue: the largest remaining multiple, contained
-   in `reader.rs` and `reader/blocks.rs`.
+   in `reader.rs`, `reader/delivery.rs` and `reader/blocks.rs`.
 3. Make SAX as fast as `dom/parse.rs`. Done: both now use
    `xml/whole.rs`.
 4. E4, or a browser build with one coding, once the browser features
@@ -309,13 +309,13 @@ three times bit-packed decoding toward the cost of inflating.
 
 ## Implementation results
 
-The reader now delivers ordinary events from [decoded fields](src/reader.rs#L635).
-Only events that must wait go through [queue storage](src/reader.rs#L1808).
-Pull and bulk delivery share [one grammar transition](src/reader.rs#L544).
+The reader now delivers ordinary events from [decoded fields](src/reader/session.rs#L164).
+Only events that must wait go through [queue storage](src/reader/delivery.rs#L114).
+Pull and bulk delivery share [one grammar transition](src/reader/session.rs#L55).
 Local value hits use [one partition lookup](src/coding/names.rs#L366).
 
 Use `next()` for metadata or individual events, `decode_all` for a complete
-slice and [`drain`](src/reader.rs#L1184) to send buffered events to a sink.
+slice and [`drain`](src/reader.rs#L868) to send buffered events to a sink.
 The CLI now uses bulk delivery. The generic `transcode` loop still uses
 `next()`. The bulk loop borrows the ring's two slices and returns to
 `next()` for incomplete events, new names needing a probe, spilled input,
@@ -514,15 +514,15 @@ can use. The next line might omit `qty`, reorder the attributes or add
 
 Here is what happened to that one attribute at baseline.
 
-1. [`read_event`](src/reader.rs) finds the available input and
+1. [`read_event`](src/reader/decode.rs#L80) finds the available input and
    constructs a body decoder at the current bit offset.
-2. [`engine::decode`](src/engine/wire.rs#L252) looks up the production
+2. [`engine::decode`](src/engine/wire.rs#L148) looks up the production
    and fills `Decoded` with the event code, name, value and type information.
-3. [`apply`](src/reader.rs) updates the grammar and builds `Out::AT`,
+3. [`apply`](src/reader/session.rs#L55) updates the grammar and builds `Out::AT`,
    converting the decoded value to an `OutVal`.
-4. [`step`](src/reader.rs) already skips the queue when it can. It
+4. [`step`](src/reader/delivery.rs#L235) already skips the queue when it can. It
    creates metadata, resolves the name and value and returns `Step::Event`.
-5. [`transcode`](src/stream.rs#L349) passes the event to the sink and
+5. [`transcode`](src/stream.rs#L391) passes the event to the sink and
    discards the metadata.
 
 The queue stays empty for this example. Deleting it would break valid

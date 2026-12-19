@@ -55,17 +55,19 @@ works, how the code is laid out, how to build and test it, the decisions already
 
 | Path | What it holds |
 |---|---|
-| `src/lib.rs` | Crate docs and module list |
+| `src/lib.rs` | Crate docs, modules and re-exports grouped by layer |
+| `src/event.rs`, `src/name.rs`, `src/value.rs` | Events, names and typed values |
+| `src/stream.rs` | Layer 1 interfaces shared by all formats, `EventSource`, `EventSink` and `transcode` |
 | `src/coding/` | Bit and byte coding, datatypes, names, `BodyEncoder`/`BodyDecoder` |
 | `src/coding/block.rs` | Pre-compression and compression: blocks, channels, DEFLATE (feature `compression`) |
-| `src/header.rs`, `src/options.rs` | Header, cookie and the options document |
-| `src/engine.rs`, `src/engine/wire.rs` | Shared grammar state and event/value coding |
-| `src/reader.rs`, `src/reader/blocks.rs` | Layer 1 reader, frame boundaries and compressed blocks |
-| `src/writer.rs`, `src/writer/attributes.rs` | Layer 1 writer, canonical writing and pending start tags |
+| `src/options.rs`, `src/header.rs`, `src/header/options_doc.rs` | Stream options, header and cookie, options document codec |
+| `src/engine.rs`, `src/engine/` | Shared grammar state and transitions. `codes.rs` builds and caches event code tables, `wire.rs` codes events and values, `probe.rs` handles tentative string table additions |
+| `src/reader.rs`, `src/reader/` | EXI reader API and bulk decoding. `delivery.rs` returns or queues events, `decode.rs` reads headers and events, `session.rs` applies productions and resolves names, `input.rs` handles buffering and frame boundaries, `blocks.rs` reads compressed blocks |
+| `src/writer.rs`, `src/writer/` | EXI writer API and framing. `canonical.rs` handles text and xml:space, `body.rs` dispatches events, `attributes.rs` writes pending start tags, `wire.rs` matches productions and writes codes, names and values |
 | `src/canonical.rs` | Canonical EXI rules, value normalization, EXIficient differences |
 | `src/grammar/` | Built-in and schema-informed grammars, `.exig` reading and writing, code-table cache; `components.rs` turns schema components into grammars for both the XSD compiler and `dom::learn` |
 | `src/strings.rs`, `src/strings/hash.rs`, `src/tables.rs` | Global string pool and per-stream string tables |
-| `src/lexical.rs`, `src/value.rs` | Lexical forms and typed values |
+| `src/lexical.rs` | Lexical forms of typed values |
 | `src/xml/` | The XML 1.0 text reader and writer (libexi has its own parser on purpose); `whole.rs` reads whole documents in one loop for the DOM and `visit`; `scan.rs` holds the SSE2/SWAR byte scanners |
 | `src/xsd/` | XSD compiler (feature `xsd`) |
 | `src/html/` | HTML pipeline and the XHTML5 profile (features `html`, `html5ever`, `xhtml5`) |

@@ -33,6 +33,11 @@ pub(crate) const XS: &str = "http://www.w3.org/2001/XMLSchema";
 /// The most states a content model may have, by default.
 pub(crate) const MAX_STATES: usize = 65536;
 
+/// Work allowed per state, in follow entries: positions added to
+/// follow sets and positions read from them. A model with few states
+/// can still have thousands of positions in each one.
+const WORK_PER_STATE: usize = 64;
+
 // =======================================================================================
 // Built-in types
 // =======================================================================================
@@ -573,37 +578,48 @@ fn content_states(
         ch(&mut s, 0);
         return Ok(alloc::vec![s]);
     }
-    let mut g = Glushkov::default();
+    let mut g = Glushkov {
+        budget: max_states.saturating_mul(WORK_PER_STATE),
+        ..Glushkov::default()
+    };
     let f = g.particle(m, max_states)?;
+    // Each position's group keys: rank, then first appearance.
+    let ranks: Vec<Vec<(u8, usize)>> = g
+        .keys
+        .iter()
+        .map(|ks| ks.iter().map(|k| (k.rank(), g.order(k))).collect())
+        .collect();
     // Subset construction from the start position.
     const START: usize = usize::MAX;
     let mut sets: Vec<Vec<usize>> = alloc::vec![alloc::vec![START]];
     let mut state_index: BTreeMap<Vec<usize>, usize> = BTreeMap::new();
     state_index.insert(alloc::vec![START], 0);
     let mut out: Vec<Vec<Prod>> = Vec::new();
+    // The state that last saw each position, to skip repeats.
+    let mut seen = alloc::vec![usize::MAX; g.keys.len()];
     let mut i = 0;
     while i < sets.len() {
         let set = sets[i].clone();
-        let follows: Vec<usize> = {
-            let mut v = BTreeSet::new();
-            for &p in &set {
-                if p == START {
-                    v.extend(f.first.iter().copied());
-                } else {
-                    v.extend(g.follow[p].iter().copied());
+        let mut follows: Vec<usize> = Vec::new();
+        for &p in &set {
+            let n = if p == START { f.first.len() } else { g.follow[p].len() };
+            g.spend(n)?;
+            let from = if p == START { &f.first } else { &g.follow[p] };
+            for &q in from {
+                if seen[q] != i {
+                    seen[q] = i;
+                    follows.push(q);
                 }
             }
-            v.into_iter().collect()
-        };
+        }
         // Group by what each position matches, ordered by rank
         // then first appearance.
         let mut groups: BTreeMap<(u8, usize), (TermKey, Vec<usize>)> =
             BTreeMap::new();
         for &q in &follows {
-            for k in &g.keys[q] {
-                let gk = (k.rank(), g.order(k));
+            for (k, gk) in g.keys[q].iter().zip(&ranks[q]) {
                 groups
-                    .entry(gk)
+                    .entry(*gk)
                     .or_insert_with(|| (k.clone(), Vec::new()))
                     .1
                     .push(q);
@@ -713,6 +729,9 @@ struct Glushkov {
     /// Terminals mapped to order of first appearance: schema order for
     /// SE productions.
     seen: BTreeMap<OrderKey, usize>,
+    /// Follow entries added and read so far, and the most allowed.
+    work: usize,
+    budget: usize,
 }
 
 struct Frag {
@@ -737,13 +756,26 @@ impl Glushkov {
         Frag { nullable: true, first: BTreeSet::new(), last: BTreeSet::new() }
     }
 
-    fn seq(&mut self, a: Frag, b: Frag) -> Frag {
+    /// `ErrorKind::Limit` once the work passes the budget.
+    fn spend(&mut self, n: usize) -> Result<()> {
+        self.work = self.work.saturating_add(n);
+        if self.work > self.budget {
+            return Err(Error::new(
+                ErrorKind::Limit,
+                "a content model too large for max_states",
+            ));
+        }
+        Ok(())
+    }
+
+    fn seq(&mut self, a: Frag, b: Frag) -> Result<Frag> {
+        self.spend(a.last.len().saturating_mul(b.first.len()))?;
         for &l in &a.last {
             self.follow[l].extend(b.first.iter().copied());
         }
         let first = if a.nullable { union(a.first, b.first) } else { a.first };
         let last = if b.nullable { union(a.last, b.last) } else { b.last };
-        Frag { nullable: a.nullable && b.nullable, first, last }
+        Ok(Frag { nullable: a.nullable && b.nullable, first, last })
     }
 
     /// `ErrorKind::Limit` once the positions pass `cap`.
@@ -762,19 +794,20 @@ impl Glushkov {
         let mut out = Self::empty();
         for _ in 0..p.min {
             let t = self.term(&p.term, cap)?;
-            out = self.seq(out, t);
+            out = self.seq(out, t)?;
             self.room(cap)?;
         }
         match p.max {
             None => {
                 let t = self.term(&p.term, cap)?;
+                self.spend(t.last.len().saturating_mul(t.first.len()))?;
                 for &l in &t.last {
                     let f: Vec<usize> = t.first.iter().copied().collect();
                     self.follow[l].extend(f);
                 }
                 let star =
                     Frag { nullable: true, first: t.first, last: t.last };
-                out = self.seq(out, star);
+                out = self.seq(out, star)?;
             }
             Some(max) => {
                 // Up to max − min more copies, nested: (t (t (t)?)?)?.
@@ -789,9 +822,9 @@ impl Glushkov {
                 }
                 let mut rest = Self::empty();
                 for t in copies.into_iter().rev() {
-                    rest = Frag { nullable: true, ..self.seq(t, rest) };
+                    rest = Frag { nullable: true, ..self.seq(t, rest)? };
                 }
-                out = self.seq(out, rest);
+                out = self.seq(out, rest)?;
             }
         }
         Ok(out)
@@ -816,7 +849,7 @@ impl Glushkov {
                 let mut out = Self::empty();
                 for it in items {
                     let f = self.particle(it, cap)?;
-                    out = self.seq(out, f);
+                    out = self.seq(out, f)?;
                 }
                 Ok(out)
             }

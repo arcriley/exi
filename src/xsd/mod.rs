@@ -323,6 +323,9 @@ impl Node {
             Some(v) => Some(v.parse().map_err(|_| schema_err("maxOccurs"))?),
             None => Some(1),
         };
+        if max.is_some_and(|m| m < min) {
+            return Err(schema_err("maxOccurs below minOccurs"));
+        }
         Ok((min, max))
     }
 }

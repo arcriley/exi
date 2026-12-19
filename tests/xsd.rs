@@ -418,6 +418,9 @@ fn schema_errors() {
         // A complex type where a simple type is needed.
         r#"<xs:complexType name="C"/><xs:element name="e"><xs:complexType><xs:attribute name="a" type="C"/></xs:complexType></xs:element>"#,
         r#"<xs:complexType name="C"/><xs:simpleType name="S"><xs:restriction base="C"/></xs:simpleType>"#,
+        // maxOccurs below minOccurs.
+        r#"<xs:element name="a"><xs:complexType><xs:sequence minOccurs="3" maxOccurs="2"><xs:element name="b"/></xs:sequence></xs:complexType></xs:element>"#,
+        r#"<xs:element name="a"><xs:complexType><xs:sequence><xs:element name="b" maxOccurs="0"/></xs:sequence></xs:complexType></xs:element>"#,
     ] {
         let e = compile(body).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Schema, "{body}: {e}");
@@ -1309,4 +1312,38 @@ fn large_max_occurs_compile_quickly() {
             .unwrap_err();
         assert_eq!(err.kind(), ErrorKind::Limit, "{n}");
     }
+}
+
+/// A model with few states can still need a set of thousands of
+/// positions in each state: the work, and not only the states, is
+/// capped.
+#[test]
+fn wide_states_stop_at_a_limit() {
+    // After k b elements, the copy each b is in is unknown.
+    let body = r#"<xs:element name="r"><xs:complexType><xs:sequence>
+          <xs:sequence minOccurs="22" maxOccurs="22">
+            <xs:element name="a" minOccurs="0"/>
+            <xs:sequence maxOccurs="82">
+              <xs:element name="b"/>
+              <xs:element name="c" minOccurs="0"/>
+            </xs:sequence>
+          </xs:sequence>
+        </xs:sequence></xs:complexType></xs:element>"#;
+    let start = std::time::Instant::now();
+    let err = XsdCompiler::new()
+        .document("s.xsd", &schema("", body))
+        .compile("s.xsd")
+        .unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Limit);
+    assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+    // Smaller, it compiles.
+    let small = body.replace("22", "3").replace("82", "4");
+    let set = XsdCompiler::new()
+        .document("s.xsd", &schema("", &small))
+        .compile("s.xsd")
+        .unwrap();
+    assert!(fits(&set, &format!("<r>{}</r>", "<b/>".repeat(12))));
+    assert!(fits(&set, "<r><a/><b/><c/><b/><a/><b/><a/><b/></r>"));
+    assert!(!fits(&set, &format!("<r>{}</r>", "<b/>".repeat(13))));
+    assert!(!fits(&set, "<r><b/><b/></r>"));
 }

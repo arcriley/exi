@@ -237,4 +237,89 @@ impl<'g> Document<'g> {
         };
         Children { doc: self, next: self.opt(first as *mut RawNode) }
     }
+
+    /// A new attribute on no element (`xmlNewProp` with a NULL node).
+    /// Put it on one with [`attach_attribute`](Self::attach_attribute).
+    ///
+    /// ```
+    /// use exi::dom::Document;
+    /// # use exi::strings::{GlobalConfig, GlobalStrings};
+    /// # let strings = GlobalStrings::new(GlobalConfig::new())?;
+    /// let mut doc = Document::new(&strings);
+    /// let attr = doc.new_attribute("mode", "auto")?;
+    /// assert_eq!(doc.parent(attr), None);
+    /// assert_eq!(doc.content(attr), "auto");
+    /// # Ok::<(), exi::Error>(())
+    /// ```
+    pub fn new_attribute(
+        &mut self,
+        name: impl AsName,
+        value: &str,
+    ) -> Result<NodeId> {
+        let name = name.as_name();
+        check_attribute_name(name)?;
+        let a = self.alloc_attr();
+        self.set_name(a, name)?;
+        self.want_prefix(a, name.prefix())?;
+        let tp = self.alloc_text_raw(value);
+        // SAFETY: a new text node under the new attribute.
+        unsafe { append_raw(a, tp) };
+        Ok(self.id(a))
+    }
+
+    /// Puts an attribute node on an element, moving it from wherever it
+    /// was and freeing an attribute of the same name already there
+    /// (`xmlAddChild` with an attribute).
+    ///
+    /// ```
+    /// use exi::dom::Document;
+    /// # use exi::strings::{GlobalConfig, GlobalStrings};
+    /// # let strings = GlobalStrings::new(GlobalConfig::new())?;
+    /// let mut doc = Document::new(&strings);
+    /// let root = doc.new_element("root")?;
+    /// doc.set_root(root)?;
+    /// let attr = doc.set_attribute(root, "mode", "auto")?;
+    /// let replacement = doc.new_attribute("mode", "manual")?;
+    /// doc.attach_attribute(root, replacement)?;
+    /// assert!(!doc.contains(attr));
+    /// assert_eq!(doc.attribute(root, "mode").as_deref(), Some("manual"));
+    /// # Ok::<(), exi::Error>(())
+    /// ```
+    pub fn attach_attribute(
+        &mut self,
+        element: NodeId,
+        attr: NodeId,
+    ) -> Result<()> {
+        let (el, a) = (self.p(element), self.p(attr));
+        // SAFETY: live nodes.
+        unsafe {
+            if (*el).r#type != EXI_ELEMENT_NODE
+                || (*a).r#type != EXI_ATTRIBUTE_NODE
+            {
+                return Err(arg(
+                    "attach_attribute takes an element and an attribute",
+                ));
+            }
+            if let Some(name) = self.name(attr) {
+                let prefix = self.want_prefix_str(a);
+                check_attribute_name(match prefix {
+                    Some(prefix) => name.with_prefix(prefix),
+                    None => name,
+                })?;
+            }
+            if (*a).parent == el as *mut RawNode {
+                return Ok(());
+            }
+        }
+        let same =
+            self.name(attr).and_then(|n| self.attribute_node(element, n));
+        if let Some(old) = same {
+            self.remove(old);
+        }
+        self.unlink(attr);
+        // SAFETY: an unlinked attribute onto a live element.
+        unsafe { append_attr_raw(el as *mut RawNode, a as *mut RawAttr) };
+        let mode = self.mode_at(el);
+        self.fix_attr_ns(a as *mut RawAttr, mode)
+    }
 }

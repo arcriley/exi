@@ -48,6 +48,9 @@
 //! The order of a string value's checks: local partition first, then
 //! global (R10).
 
+mod tables;
+mod value;
+
 use alloc::string::String;
 
 use crate::coding::datatypes::{
@@ -61,6 +64,10 @@ use crate::strings::ValueId;
 use crate::tables::SessionTables;
 use crate::tables::ValueHit;
 use crate::{Error, ErrorKind, Limits, Name, NameId, Result};
+
+pub use tables::ReadTables;
+pub(crate) use value::read_hit;
+pub use value::{ValueRead, read_value, write_value};
 
 const S: Channel = Channel::Structure;
 
@@ -315,181 +322,4 @@ pub fn read_ns<D: Decoder, T: ReadTables + ?Sized>(
         "prefix number beyond the partition",
     )?;
     Ok((uri, prefix, read_bool(d, S)?))
-}
-
-/// Writes a string value of `name` in [`Channel::Value`]`(name)`: a
-/// local hit, a global hit, or a literal, which is added when the value
-/// rules keep it.
-pub fn write_value<E: Encoder>(
-    e: &mut E,
-    t: &mut SessionTables<'_>,
-    name: NameId,
-    s: &str,
-) -> Result<()> {
-    let ch = Channel::Value(name);
-    match t.find_value_str(name, s) {
-        ValueHit::Local(n) => {
-            write_uint(e, ch, 0)?;
-            e.nbit(ch, n, width(t.local_value_count(name)))
-        }
-        ValueHit::Global(n) => {
-            write_uint(e, ch, 1)?;
-            e.nbit(ch, n, width(t.global_value_count()))
-        }
-        ValueHit::Miss => {
-            t.add_value(name, s)?;
-            write_uint(e, ch, s.chars().count() as u64 + 2)?;
-            write_chars(e, ch, s)
-        }
-    }
-}
-
-/// How a string value arrived.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum ValueRead {
-    /// A hit: the value is this global string.
-    Hit(ValueId),
-    /// A literal, now in the caller's buffer. `Some` when the tables
-    /// kept it.
-    Literal(Option<ValueId>),
-}
-
-/// Reads a string value of `name`. A literal is appended to `out`.
-///
-/// # Errors
-///
-/// `ErrorKind::Grammar` for a local or global number the partition does
-/// not have (with local partitions off, any local hit);
-/// `ErrorKind::Limit` for a literal beyond `max_value_chars`.
-pub fn read_value<D: Decoder, T: ReadTables + ?Sized>(
-    d: &mut D,
-    t: &mut T,
-    name: NameId,
-    limits: &Limits,
-    out: &mut String,
-) -> Result<ValueRead> {
-    let ch = Channel::Value(name);
-    let v = read_uint(d, ch, limits.get_max_integer_octets())?;
-    match v {
-        0 | 1 => read_hit(d, t, name, v),
-        _ => {
-            let len = v - 2;
-            check_literal(len, limits)?;
-            let start = out.len();
-            read_chars(d, ch, len, out)?;
-            let kept = t.add_value(name, &out[start..])?;
-            Ok(ValueRead::Literal(kept))
-        }
-    }
-}
-
-pub(crate) fn read_hit<D: Decoder, T: ReadTables + ?Sized>(
-    d: &mut D,
-    t: &T,
-    name: NameId,
-    v: u64,
-) -> Result<ValueRead> {
-    let ch = Channel::Value(name);
-    match v {
-        0 => {
-            if !t.values().rules().get_local_partitions() {
-                return Err(grammar(
-                    "local value hit without local value partitions",
-                ));
-            }
-            let count = t.local_value_count(name);
-            if count == 0 {
-                return Err(grammar("local value number not assigned"));
-            }
-            let n = d.nbit(ch, width(count))?;
-            t.value_hit(name, true, n)
-                .ok_or_else(|| grammar("local value number not assigned"))
-        }
-        _ => {
-            let n = d.nbit(ch, width(t.global_value_count()))?;
-            t.value_hit(name, false, n).ok_or_else(|| {
-                grammar("global value number beyond the partition")
-            })
-        }
-    }
-}
-
-/// What the read functions need from session tables. Implemented by
-/// [`SessionTables`]; readers also implement it with a view that only
-/// counts additions, to try an event on input that may be incomplete
-/// without changing the tables.
-pub trait ReadTables {
-    fn uri_count(&self) -> u32;
-    fn add_uri(&mut self, s: &str) -> Result<u32>;
-    fn local_count(&self, uri: u32) -> u32;
-    fn add_local(&mut self, uri: u32, s: &str) -> Result<u32>;
-    fn prefix_count(&self, uri: u32) -> u32;
-    fn add_prefix(&mut self, uri: u32, s: &str) -> Result<u32>;
-    fn values(&self) -> &SessionTables<'_>;
-    fn add_value(
-        &mut self,
-        name: NameId,
-        s: &str,
-    ) -> Result<Option<crate::strings::ValueId>>;
-    /// Called before one event adds more than one value (a list of
-    /// strings). Tables that cannot take back an added value when a
-    /// later one is cut off refuse.
-    fn several_values(&mut self) -> Result<()> {
-        Ok(())
-    }
-    /// Values in the global value partition.
-    fn global_value_count(&self) -> u32 {
-        self.values().global_value_count()
-    }
-    /// Numbers assigned in the local value partition of `name`.
-    fn local_value_count(&self, name: NameId) -> u32 {
-        self.values().local_value_count(name)
-    }
-    /// The value a hit names: local number `n` of `name`, or global
-    /// number `n`.
-    fn value_hit(
-        &self,
-        name: NameId,
-        local: bool,
-        n: u32,
-    ) -> Option<ValueRead> {
-        let t = self.values();
-        let id = if local {
-            t.local_values(name)?.get(n)
-        } else {
-            t.global_value(n)
-        };
-        id.map(ValueRead::Hit)
-    }
-}
-
-impl ReadTables for SessionTables<'_> {
-    fn uri_count(&self) -> u32 {
-        SessionTables::uri_count(self)
-    }
-    fn add_uri(&mut self, s: &str) -> Result<u32> {
-        SessionTables::add_uri(self, s)
-    }
-    fn local_count(&self, uri: u32) -> u32 {
-        SessionTables::local_count(self, uri)
-    }
-    fn add_local(&mut self, uri: u32, s: &str) -> Result<u32> {
-        SessionTables::add_local(self, uri, s)
-    }
-    fn prefix_count(&self, uri: u32) -> u32 {
-        SessionTables::prefix_count(self, uri)
-    }
-    fn add_prefix(&mut self, uri: u32, s: &str) -> Result<u32> {
-        SessionTables::add_prefix(self, uri, s)
-    }
-    fn values(&self) -> &SessionTables<'_> {
-        self
-    }
-    fn add_value(
-        &mut self,
-        name: NameId,
-        s: &str,
-    ) -> Result<Option<crate::strings::ValueId>> {
-        SessionTables::add_value(self, name, s)
-    }
 }

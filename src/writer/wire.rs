@@ -114,42 +114,25 @@ impl<'g, S: Sink> Writer<'g, S> {
     ) -> Result<(NameId, Option<u32>)> {
         let prefixes = self.st.prefixes();
         let id = match t {
-            Terminal::SE(id) | Terminal::AT(id) => {
-                if prefixes {
-                    names::write_prefix(
-                        &mut self.enc,
-                        &self.tables,
-                        id.uri,
-                        n.prefix(),
-                    )?;
-                }
-                id
-            }
-            Terminal::SeUri(u) | Terminal::AtUri(u) => {
-                let local = names::write_local(
+            Terminal::SE(id) | Terminal::AT(id) => id,
+            Terminal::SeUri(uri) | Terminal::AtUri(uri) => NameId {
+                uri,
+                local: names::write_local(
                     &mut self.enc,
                     &mut self.tables,
-                    u,
+                    uri,
                     n.local_name(),
-                )?;
-                if prefixes {
-                    names::write_prefix(
-                        &mut self.enc,
-                        &self.tables,
-                        u,
-                        n.prefix(),
-                    )?;
-                }
-                NameId { uri: u, local }
-            }
-            _ => names::write_name(
-                &mut self.enc,
-                &mut self.tables,
-                n,
-                prefixes,
-            )?,
+                )?,
+            },
+            _ => names::write_name(&mut self.enc, &mut self.tables, n, false)?,
         };
         let p = if prefixes {
+            names::write_prefix(
+                &mut self.enc,
+                &self.tables,
+                id.uri,
+                n.prefix(),
+            )?;
             n.prefix().and_then(|p| {
                 (0..self.tables.prefix_count(id.uri))
                     .find(|i| self.tables.prefix_str(id.uri, *i) == Some(p))

@@ -17,17 +17,68 @@ use crate::coding::Decoder;
 #[cfg(feature = "compression")]
 use crate::coding::block::BlockRead;
 use crate::coding::body::BodyDecoder;
-use crate::engine::{self, Probe, Top, TryTables, check_options, err};
+use crate::coding::names::ReadTables;
+use crate::engine::{
+    self, Decoded, Probe, State, Top, TryTables, check_options, err,
+};
 use crate::grammar::Terminal;
 use crate::header::parse_header_split;
-#[cfg(feature = "compression")]
-use crate::Coding;
-use crate::{ErrorKind, Result};
+use crate::tables::SessionTables;
+use crate::{Coding, ErrorKind, Result};
+
+/// Each attempt at an incomplete event starts at the same bit.
+pub(super) struct BodyInput<'a> {
+    first: &'a [u8],
+    second: &'a [u8],
+    bit: u8,
+    complete: bool,
+}
+
+impl BodyInput<'_> {
+    pub(super) fn decoder(&self, coding: Coding) -> BodyDecoder<'_> {
+        BodyDecoder::new(coding, self.first, self.second, self.bit)
+    }
+
+    fn decode<T: ReadTables>(
+        &self,
+        st: &State<'_>,
+        tables: &mut T,
+        dec: &mut Decoded,
+        defer: bool,
+    ) -> Result<u64> {
+        let mut d = self.decoder(st.opts.coding());
+        engine::decode(st, &mut d, tables, dec, defer)?;
+        Ok(d.bit_position())
+    }
+
+    fn event(
+        &mut self,
+        sess: &mut Session<'_>,
+        dec: &mut Decoded,
+        defer: bool,
+    ) -> Result<u64> {
+        if !self.complete {
+            // Hits and single values are safe on partial input. Before
+            // changing name tables or adding several values, check that
+            // the entire event is available with a read-only probe.
+            let mut direct = TryTables::new(&mut sess.tables);
+            let result = self.decode(&sess.st, &mut direct, dec, defer);
+            if !direct.need_probe {
+                return result;
+            }
+            let mut probe = Probe::new(&sess.tables);
+            self.decode(&sess.st, &mut probe, dec, defer)?;
+            // The committing pass may mutate the tables. Never retry it.
+            self.complete = true;
+        }
+        self.decode(&sess.st, &mut sess.tables, dec, defer)
+    }
+}
 
 impl<'g, const N: usize> Reader<'g, N> {
     fn read_header(&mut self) -> Result<Option<()>> {
         let Some((n, final_input)) = self.limit() else { return Ok(None) };
-        let (a, b) = self.limited(n);
+        let (a, b) = input_view(&self.ring, &self.spill, self.spilling, n);
         let Some(h) = parse_header_split(a, b, &self.cfg.limits)? else {
             if final_input {
                 return Err(err(
@@ -62,10 +113,11 @@ impl<'g, const N: usize> Reader<'g, N> {
             };
         }
         self.sess = None;
-        let (st, tables) = engine::new_reader_session(
+        let (st, tables) = engine::new_session(
             opts,
             self.cfg.grammars,
             self.cfg.limits,
+            SessionTables::new_for_reader,
         );
         self.sess = Some(Session { st, tables, ns: Vec::new() });
         self.depth_out = 0;
@@ -73,6 +125,51 @@ impl<'g, const N: usize> Reader<'g, N> {
         self.phase = Phase::Body;
         self.dec.clear();
         Ok(Some(()))
+    }
+
+    /// Consume the bits of one complete event or channel value. Leave
+    /// partial input in place for the next call.
+    pub(super) fn read_body<T>(
+        &mut self,
+        read: impl FnOnce(
+            &mut BodyInput<'_>,
+            &mut Session<'g>,
+            &mut Decoded,
+        ) -> Result<(T, u64)>,
+    ) -> Result<Option<T>> {
+        #[cfg(feature = "compression")]
+        let inflated = self
+            .block
+            .as_ref()
+            .filter(|b| b.deflate)
+            .map(|b| &b.z.out[b.z.pos..]);
+        #[cfg(not(feature = "compression"))]
+        let inflated: Option<&[u8]> = None;
+        let (first, second, final_input) = if let Some(bytes) = inflated {
+            (bytes, &[][..], true)
+        } else {
+            let Some((n, end)) = self.limit() else { return Ok(None) };
+            let (a, b) = input_view(&self.ring, &self.spill, self.spilling, n);
+            (a, b, end)
+        };
+        let mut input = BodyInput {
+            first,
+            second,
+            bit: self.bit,
+            complete: final_input,
+        };
+        let sess = self.sess.as_mut().expect("body has a session");
+        match read(&mut input, sess, &mut self.dec) {
+            Ok((value, used)) => {
+                self.advance_input(used, inflated.is_some());
+                Ok(Some(value))
+            }
+            Err(e) if !input.complete && e.kind() == ErrorKind::Truncated => {
+                self.spill_if_full();
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// Decodes one body event into `self.dec`; `None` when more input
@@ -88,7 +185,6 @@ impl<'g, const N: usize> Reader<'g, N> {
         let sess = self.sess.as_ref().ok_or_else(|| {
             err(ErrorKind::Internal, "body without a session")
         })?;
-        let coding = sess.st.opts.coding();
         let at_top = sess.st.stack.is_empty();
         if frames
             && at_top
@@ -102,98 +198,26 @@ impl<'g, const N: usize> Reader<'g, N> {
         }
         // Compression: the block's structure is in a DEFLATE stream,
         // inflated whole first.
-        let inflated = self.inflated();
-        if inflated && !self.inflate_stream()? {
+        if self.inflated() && !self.inflate_stream()? {
             return Ok(None);
         }
         let defer = self.blocks();
-        let (n, final_input) = if inflated {
-            (0, true)
-        } else {
-            let Some(l) = self.limit() else { return Ok(None) };
-            l
-        };
         let frame_bounded = frames && !self.frame_ends.is_empty();
-        let bit = self.bit;
-        let Some(used) = ('decode: {
-            let Reader {
-                ring,
-                spill,
-                spilling,
-                sess,
-                dec,
-                #[cfg(feature = "compression")]
-                block,
-                ..
-            } = self;
-            #[cfg(feature = "compression")]
-            let z = block
-                .as_ref()
-                .filter(|_| inflated)
-                .map(|b| &b.z.out[b.z.pos..]);
-            #[cfg(not(feature = "compression"))]
-            let z = None;
-            let (a, b) = input_view(ring, spill.data(), *spilling, z, n);
-            let sess = sess.as_mut().expect("checked above");
-            if !final_input {
-                // Try single-pass decode directly on `sess.tables`.
-                // Hits and string values cannot leave partial state on
-                // `Truncated`; only new URI/local/prefix additions
-                // trigger the 2-pass probe.
-                let mut d = BodyDecoder::new(coding, a, b, bit);
-                let mut tt = TryTables::new(&mut sess.tables);
-                dec.clear();
-                match engine::decode(&sess.st, &mut d, &mut tt, dec, defer) {
-                    Ok(()) => break 'decode Some(d.bit_position()),
-                    Err(e)
-                        if e.kind() == ErrorKind::Truncated
-                            && !tt.need_probe =>
-                    {
-                        break 'decode None;
-                    }
-                    Err(e) if !tt.need_probe => return Err(e),
-                    Err(_) => {
-                        let mut d = BodyDecoder::new(coding, a, b, bit);
-                        let mut probe = Probe::new(&sess.tables);
-                        dec.clear();
-                        match engine::decode(
-                            &sess.st, &mut d, &mut probe, dec, defer,
-                        ) {
-                            Ok(()) => {}
-                            Err(e) if e.kind() == ErrorKind::Truncated => {
-                                break 'decode None;
-                            }
-                            Err(e) => return Err(e),
-                        }
-                    }
-                }
+        let event = self.read_body(|input, sess, dec| {
+            let used = input.event(sess, dec, defer)?;
+            Ok(((), used))
+        });
+        match event {
+            Ok(Some(())) => {}
+            Ok(None) => return Ok(None),
+            Err(e) if e.kind() == ErrorKind::Truncated && frame_bounded => {
+                return Err(err(
+                    ErrorKind::Grammar,
+                    "a frame ends inside an element",
+                ));
             }
-            let mut d = BodyDecoder::new(coding, a, b, bit);
-            dec.clear();
-            match engine::decode(
-                &sess.st,
-                &mut d,
-                &mut sess.tables,
-                dec,
-                defer,
-            ) {
-                Ok(()) => {}
-                Err(e)
-                    if e.kind() == ErrorKind::Truncated && frame_bounded =>
-                {
-                    return Err(err(
-                        ErrorKind::Grammar,
-                        "a frame ends inside an element",
-                    ));
-                }
-                Err(e) => return Err(e),
-            }
-            Some(d.bit_position())
-        }) else {
-            self.spill_if_full();
-            return Ok(None);
-        };
-        self.advance_input(used, inflated);
+            Err(e) => return Err(e),
+        }
         self.note_deferred();
         let sess = self.sess.as_mut().unwrap();
         sess.apply(&mut self.dec)?;

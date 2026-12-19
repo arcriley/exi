@@ -113,6 +113,61 @@ cases!(split_document;
     compressed_deep_tree(Coding::Compression, 48, 0),
 );
 
+#[test]
+fn split_names_and_values_across_blocks() -> exi::Result<()> {
+    fn document(sink: &mut impl EventSink) -> exi::Result<()> {
+        let root = exi::Name::local("root");
+        let name = exi::Name::new("urn:test", "item").with_prefix("p");
+        let attr = exi::Name::new("urn:test", "key").with_prefix("p");
+        let text = "é".repeat(100); // larger than the input ring
+        sink.start_document()?;
+        sink.start_element(root)?;
+        sink.namespace("p", "urn:test")?;
+        for value in ["first", "second", "second"] {
+            sink.start_element(name)?;
+            sink.attribute(attr, value)?;
+            sink.text(text.as_str())?;
+            sink.event(&exi::Event::EndElement(name))?;
+        }
+        sink.event(&exi::Event::EndElement(root))?;
+        sink.end_document()
+    }
+
+    let strings = GlobalStrings::new(GlobalConfig::new())?;
+    let set = GrammarSet::schemaless();
+    let g = set.attach(&strings)?;
+    let mut expected = Vec::new();
+    document(&mut expected)?;
+    for coding in [
+        Coding::ByteAligned,
+        #[cfg(feature = "bit-packed")]
+        Coding::BitPacked,
+        #[cfg(feature = "compression")]
+        Coding::PreCompression,
+        #[cfg(feature = "compression")]
+        Coding::Compression,
+    ] {
+        let options = Options::builder()
+            .coding(coding)
+            .preserve(exi::Preserve::PREFIXES)
+            .block_size(2)
+            .value_partition_capacity(Some(2))
+            .build()?;
+        let mut w = Writer::new(
+            Vec::new(),
+            WriterConfig::new(options.clone(), &g)
+                .header(Header::Bare { cookie: false }),
+        )?;
+        document(&mut w)?;
+        let bytes = w.into_sink();
+        for chunk in [bytes.len(), 1] {
+            let events = decode(&g, &options, &bytes, chunk)?;
+            assert_eq!(events, expected, "{coding:?} in pieces of {chunk}");
+        }
+    }
+    Ok(())
+}
+
 /// Bytes after a stream's document are ignored, even past a full input
 /// buffer fed a byte at a time (found by fuzzing: the reader stopped
 /// taking input and waited for it forever).

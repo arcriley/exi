@@ -42,24 +42,17 @@ impl<'p, 'a> Probe<'p, 'a> {
             local_values: Vec::new(),
         }
     }
-
-    fn local_added(&self, name: NameId) -> u32 {
-        self.local_values
-            .iter()
-            .find(|(n, _)| *n == name)
-            .map_or(0, |(_, k)| *k)
-    }
 }
 
-fn bump(v: &mut Vec<(u32, u32)>, uri: u32) {
-    match v.iter_mut().find(|(u, _)| *u == uri) {
+fn bump<K: Eq>(counts: &mut Vec<(K, u32)>, key: K) {
+    match counts.iter_mut().find(|(k, _)| *k == key) {
         Some((_, n)) => *n += 1,
-        None => v.push((uri, 1)),
+        None => counts.push((key, 1)),
     }
 }
 
-fn added(v: &[(u32, u32)], uri: u32) -> u32 {
-    v.iter().find(|(u, _)| *u == uri).map_or(0, |(_, n)| *n)
+fn added<K: Eq>(counts: &[(K, u32)], key: K) -> u32 {
+    counts.iter().find(|(k, _)| *k == key).map_or(0, |(_, n)| *n)
 }
 
 impl ReadTables for Probe<'_, '_> {
@@ -96,10 +89,7 @@ impl ReadTables for Probe<'_, '_> {
         if self.t.keeps_value(s) {
             self.values += 1;
             if self.t.rules().get_local_partitions() {
-                match self.local_values.iter_mut().find(|(n, _)| *n == name) {
-                    Some((_, k)) => *k += 1,
-                    None => self.local_values.push((name, 1)),
-                }
+                bump(&mut self.local_values, name);
             }
         }
         Ok(None)
@@ -108,7 +98,7 @@ impl ReadTables for Probe<'_, '_> {
         self.t.global_value_count_after(self.values)
     }
     fn local_value_count(&self, name: NameId) -> u32 {
-        self.t.local_value_count(name) + self.local_added(name)
+        self.t.local_value_count(name) + added(&self.local_values, name)
     }
     // A value added in this event has no text yet: its hit reads as an
     // empty literal. Only the bits read matter here.
@@ -137,11 +127,9 @@ impl ReadTables for Probe<'_, '_> {
     }
 }
 
-/// Single-pass [`ReadTables`] wrapper used on streaming input when
-/// `!final_input`: delegates hits and value additions directly to
-/// `SessionTables`, and signals `need_probe` only if an event tries to
-/// add a new URI, local name, or prefix (so a subsequent `Truncated`
-/// can never leave partial name-table mutations behind).
+/// Decode hits and single values directly on streaming input. Before
+/// adding names or several values, request a probe so truncation cannot
+/// leave partial table changes behind.
 pub(crate) struct TryTables<'p, 'a> {
     t: &'p mut SessionTables<'a>,
     pub need_probe: bool,
@@ -151,6 +139,11 @@ impl<'p, 'a> TryTables<'p, 'a> {
     pub fn new(t: &'p mut SessionTables<'a>) -> Self {
         TryTables { t, need_probe: false }
     }
+
+    fn require_probe<T>(&mut self, reason: &'static str) -> Result<T> {
+        self.need_probe = true;
+        Err(err(ErrorKind::Truncated, reason))
+    }
 }
 
 impl ReadTables for TryTables<'_, '_> {
@@ -158,22 +151,19 @@ impl ReadTables for TryTables<'_, '_> {
         self.t.uri_count()
     }
     fn add_uri(&mut self, _: &str) -> Result<u32> {
-        self.need_probe = true;
-        Err(err(ErrorKind::Truncated, "probe needed for new URI"))
+        self.require_probe("probe needed for new URI")
     }
     fn local_count(&self, uri: u32) -> u32 {
         self.t.local_count(uri)
     }
     fn add_local(&mut self, _: u32, _: &str) -> Result<u32> {
-        self.need_probe = true;
-        Err(err(ErrorKind::Truncated, "probe needed for new local name"))
+        self.require_probe("probe needed for new local name")
     }
     fn prefix_count(&self, uri: u32) -> u32 {
         self.t.prefix_count(uri)
     }
     fn add_prefix(&mut self, _: u32, _: &str) -> Result<u32> {
-        self.need_probe = true;
-        Err(err(ErrorKind::Truncated, "probe needed for new prefix"))
+        self.require_probe("probe needed for new prefix")
     }
     fn values(&self) -> &SessionTables<'_> {
         self.t
@@ -184,7 +174,6 @@ impl ReadTables for TryTables<'_, '_> {
     // A value is added for good. One is safe: it ends its event. Each
     // further one could be cut off after the first was added.
     fn several_values(&mut self) -> Result<()> {
-        self.need_probe = true;
-        Err(err(ErrorKind::Truncated, "probe needed for several values"))
+        self.require_probe("probe needed for several values")
     }
 }

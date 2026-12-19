@@ -128,7 +128,6 @@ impl<'g, const N: usize> Reader<'g, N> {
                 BodyDecoder::new(sess.st.opts.coding(), a, b, self.bit);
             let mut used = d.bit_position();
             while sess.st.top != Top::Done {
-                self.dec.clear();
                 let mut tables = TryTables::new(&mut sess.tables);
                 if engine::decode(
                     &sess.st,

@@ -16,7 +16,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::{Slot, State, XSI_TYPE, err, internal};
+use super::{Slot, State, err, internal};
 use crate::coding::datatypes::*;
 use crate::coding::names::{self, ReadTables, ValueRead};
 use crate::coding::{Channel, Decoder, Encoder};
@@ -27,7 +27,7 @@ use crate::grammar::{EventCode, Terminal};
 use crate::lexical;
 use crate::tables::SessionTables;
 use crate::value::{BinaryKind, OwnedValue, Value};
-use crate::{Error, ErrorKind, Limits, NameId, OwnedName, Result};
+use crate::{Error, ErrorKind, Limits, Name, NameId, OwnedName, Result};
 
 /// The Boolean character set of EXI Table 7-2.
 fn boolean_charset() -> Box<[char]> {
@@ -134,14 +134,6 @@ fn read_string<D: Decoder>(d: &mut D, limits: &Limits) -> Result<String> {
     Ok(s)
 }
 
-/// True when a value of this slot and name travels in a value channel:
-/// everything but `xsi:type` and a typed `xsi:nil`, which choose the
-/// grammar (EXI 9.2.1).
-fn in_value_channel(slot: Slot, name: NameId) -> bool {
-    matches!(slot, Slot::Str | Slot::Typed(_) | Slot::Lexical(_))
-        && name != XSI_TYPE
-}
-
 /// Decodes one event at the decoder's position. With `defer`, a value
 /// that belongs in a value channel is left for later
 /// ([`Decoded::deferred`]).
@@ -152,6 +144,7 @@ pub(crate) fn decode<D: Decoder, T: ReadTables + ?Sized>(
     out: &mut Decoded,
     defer: bool,
 ) -> Result<()> {
+    out.clear();
     let limits = st.limits;
     let (term, code, typed) = {
         let table = st.table()?;
@@ -193,31 +186,21 @@ pub(crate) fn decode<D: Decoder, T: ReadTables + ?Sized>(
     out.term = Some(term);
     out.code = Some(code);
     let prefixes = st.prefixes();
-    let qname = |d: &mut D,
-                 t: &mut T,
-                 term: Terminal|
-     -> Result<(NameId, Option<u32>)> {
-        match term {
-            Terminal::SE(id) | Terminal::AT(id) => {
-                let p = if prefixes {
-                    names::read_prefix(d, t, id.uri)?
-                } else {
-                    None
-                };
-                Ok((id, p))
+    let qname = |d: &mut D, t: &mut T| {
+        let id = match term {
+            Terminal::SE(id) | Terminal::AT(id) => id,
+            Terminal::SeUri(uri) | Terminal::AtUri(uri) => {
+                NameId { uri, local: names::read_local(d, t, uri, &limits)? }
             }
-            Terminal::SeUri(u) | Terminal::AtUri(u) => {
-                let local = names::read_local(d, t, u, &limits)?;
-                let p =
-                    if prefixes { names::read_prefix(d, t, u)? } else { None };
-                Ok((NameId { uri: u, local }, p))
-            }
-            _ => names::read_name(d, t, prefixes, &limits),
-        }
+            _ => return names::read_name(d, t, prefixes, &limits),
+        };
+        let p =
+            if prefixes { names::read_prefix(d, t, id.uri)? } else { None };
+        Ok((id, p))
     };
     match term {
         Terminal::SE(_) | Terminal::SeUri(_) | Terminal::SeAny => {
-            out.name = Some(qname(d, t, term)?);
+            out.name = Some(qname(d, t)?);
         }
         Terminal::AT(_)
         | Terminal::AtUri(_)
@@ -229,7 +212,7 @@ pub(crate) fn decode<D: Decoder, T: ReadTables + ?Sized>(
                     .ok_or_else(|| internal("CH outside an element"))?
                     .name
             } else {
-                let (id, p) = qname(d, t, term)?;
+                let (id, p) = qname(d, t)?;
                 out.name = Some((id, p));
                 id
             };
@@ -242,7 +225,7 @@ pub(crate) fn decode<D: Decoder, T: ReadTables + ?Sized>(
                 None => st.at_slot(term, code, id),
             };
             out.slot = Some(slot);
-            if defer && in_value_channel(slot, id) {
+            if defer && slot.in_value_channel(id) {
                 out.deferred = true;
             } else {
                 out.value = decode_value(st, d, t, slot, id, &mut out.text)?;
@@ -281,14 +264,8 @@ pub(crate) fn decode_value<D: Decoder, T: ReadTables + ?Sized>(
             Ok(DVal::Str(names::read_value(d, t, name, &limits, text)?))
         }
         Slot::QName | Slot::TypeName => {
-            let uri = names::read_uri(d, t, &limits)?;
-            let local = names::read_local(d, t, uri, &limits)?;
-            let p = if st.prefixes() {
-                names::read_prefix(d, t, uri)?
-            } else {
-                None
-            };
-            Ok(DVal::QName(NameId { uri, local }, p))
+            let (id, p) = names::read_name(d, t, st.prefixes(), &limits)?;
+            Ok(DVal::QName(id, p))
         }
         Slot::NilText => Ok(DVal::Str(read_value_charset(
             d,
@@ -782,11 +759,11 @@ pub(crate) fn emit_value<E: Encoder>(
             _ => names::write_value(e, t, name, s),
         },
         Prepared::QName(uri, local, prefix) => {
-            let u = names::write_uri(e, t, uri)?;
-            names::write_local(e, t, u, local)?;
-            if prefixes {
-                names::write_prefix(e, t, u, prefix.as_deref())?;
+            let mut name = Name::new(uri, local);
+            if let Some(p) = prefix {
+                name = name.with_prefix(p);
             }
+            names::write_name(e, t, name, prefixes)?;
             Ok(())
         }
         // String items use the string table, as whole values do.

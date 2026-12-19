@@ -35,42 +35,25 @@ pub(super) fn attr_order(name: Name<'_>, sort_names: bool) -> (u8, &str, &str) {
 impl<S: Sink> Writer<'_, S> {
     fn resolve_qname(&self, text: &str) -> Option<OwnedName> {
         let text = text.trim();
-        let (prefix, local) = match text.split_once(':') {
-            Some(("", _)) => return None,
-            Some((p, l)) => (p, l),
-            None => ("", text),
-        };
         // Not a full NCName check (that needs the xml feature), but no
-        // name has whitespace or a second colon.
-        let bad =
-            |s: &str| s.contains(|c: char| c == ':' || c.is_whitespace());
-        if local.is_empty() || bad(local) || bad(prefix) {
+        // name has whitespace, a second colon, or an empty part.
+        if text.is_empty()
+            || text.starts_with(':')
+            || text.ends_with(':')
+            || text.contains(char::is_whitespace)
+            || text.matches(':').nth(1).is_some()
+        {
             return None;
         }
-        let uri = match prefix {
-            "xml" => "http://www.w3.org/XML/1998/namespace",
-            _ => self
-                .pending
-                .iter()
-                .flat_map(|p| {
-                    p.ns.iter().rev().map(|(p, u)| (p.as_str(), u.as_str()))
-                })
-                .chain(
-                    self.bindings
-                        .iter()
-                        .rev()
-                        .map(|(p, u, _)| (p.as_str(), u.as_str())),
-                )
-                .find(|(p, _)| *p == prefix)
-                .map(|(_, u)| u)
-                .unwrap_or(""),
-        };
-        // EXI §8.4.3 keeps an unbound prefix in the local name.
-        if uri.is_empty() && !prefix.is_empty() {
-            return Some(OwnedName::new("", text));
-        }
-        let n = OwnedName::new(uri, local);
-        Some(if prefix.is_empty() { n } else { n.with_prefix(prefix) })
+        let pending = self.pending.iter().flat_map(|tag| {
+            tag.ns.iter().rev().map(|(p, u)| (p.as_str(), u.as_str()))
+        });
+        let outer = self
+            .bindings
+            .iter()
+            .rev()
+            .map(|(p, u, _)| (p.as_str(), u.as_str()));
+        Some(engine::resolve_qname(text, pending.chain(outer)).to_owned())
     }
 
     /// A value for a QName slot: a QName, or text resolved with the
@@ -227,62 +210,50 @@ impl<S: Sink> Writer<'_, S> {
         self.write_code(code)?;
         let (id, _) = self.write_name(t, n)?;
         let prefixes = self.st.prefixes();
+        if slot.in_value_channel(id) {
+            self.value(id, prepared, prefixes)?;
+            return self.st.on_at(t, code.code, id);
+        }
+        if slot == Slot::Nil {
+            let Prepared::Bool(b) = prepared else {
+                return Err(err(ErrorKind::Internal, "Boolean expected"));
+            };
+            crate::coding::datatypes::write_bool(
+                &mut self.enc,
+                crate::coding::Channel::Structure,
+                b,
+            )?;
+            return self.st.on_xsi_nil(b);
+        }
+        let mut emit = || {
+            engine::emit_value(
+                &mut self.enc,
+                &mut self.tables,
+                id,
+                &prepared,
+                prefixes,
+            )
+        };
         match slot {
-            Slot::Nil => {
-                let Prepared::Bool(b) = prepared else {
-                    return Err(err(ErrorKind::Internal, "Boolean expected"));
-                };
-                // A typed xsi:nil decides the grammar, so it travels
-                // with the structure.
-                crate::coding::datatypes::write_bool(
-                    &mut self.enc,
-                    crate::coding::Channel::Structure,
-                    b,
-                )?;
-                self.st.on_xsi_nil(b)
-            }
             Slot::NilText => {
                 let Prepared::Str(s, _) = &prepared else {
                     return Err(err(ErrorKind::Internal, "text expected"));
                 };
-                let b =
-                    crate::lexical::parse_bool(s).map(|x| x.0).ok_or_else(
-                        || err(ErrorKind::Internal, "Boolean text expected"),
-                    )?;
-                // Structure, as a typed xsi:nil.
-                engine::emit_value(
-                    &mut self.enc,
-                    &mut self.tables,
-                    id,
-                    &prepared,
-                    prefixes,
-                )?;
+                let (b, _) =
+                    crate::lexical::parse_bool(s).ok_or_else(|| {
+                        err(ErrorKind::Internal, "Boolean text expected")
+                    })?;
+                emit()?;
                 self.st.on_xsi_nil(b)
             }
             Slot::TypeName | Slot::QName | Slot::TypeText => {
-                engine::emit_value(
-                    &mut self.enc,
-                    &mut self.tables,
-                    id,
-                    &prepared,
-                    prefixes,
-                )?;
+                emit()?;
                 self.st.on_xsi_type(t, code.code, ty)
             }
             // A lexical xsi:type is a string, but still part of the
             // structure.
-            _ if id == engine::XSI_TYPE => {
-                engine::emit_value(
-                    &mut self.enc,
-                    &mut self.tables,
-                    id,
-                    &prepared,
-                    prefixes,
-                )?;
-                self.st.on_at(t, code.code, id)
-            }
             _ => {
-                self.value(id, prepared, prefixes)?;
+                emit()?;
                 self.st.on_at(t, code.code, id)
             }
         }

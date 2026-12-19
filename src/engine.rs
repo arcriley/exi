@@ -46,8 +46,10 @@ use crate::grammar::informed::{
 };
 use crate::grammar::{EventCode, Grammars, Terminal};
 use crate::options::{Coding, SchemaId};
-use crate::tables::{SessionTables, ValueRules};
-use crate::{Error, ErrorKind, Limits, NameId, Options, Preserve, Result};
+use crate::tables::{Initial, SessionTables, ValueRules};
+use crate::{
+    Error, ErrorKind, Limits, Name, NameId, Options, Preserve, Result,
+};
 
 mod codes;
 mod probe;
@@ -136,30 +138,41 @@ pub(crate) fn check_options(opts: &Options, g: &Grammars<'_>) -> Result<()> {
     Ok(())
 }
 
+/// Resolve a lexical xsi:type with the innermost bindings first.
+/// An unbound prefix stays in the local name (EXI §8.4.3, §8.5.4.4.1).
+pub(crate) fn resolve_qname<'a>(
+    text: &'a str,
+    mut bindings: impl Iterator<Item = (&'a str, &'a str)>,
+) -> Name<'a> {
+    let (prefix, local) = text.split_once(':').unwrap_or(("", text));
+    let uri = match prefix {
+        "xml" => "http://www.w3.org/XML/1998/namespace",
+        _ => bindings.find(|(p, _)| *p == prefix).map_or("", |(_, u)| u),
+    };
+    if prefix.is_empty() {
+        Name::new(uri, local)
+    } else if uri.is_empty() {
+        Name::local(text)
+    } else {
+        Name::new(uri, local).with_prefix(prefix)
+    }
+}
+
 /// Starts a stream with its grammar state and empty session partitions.
 pub(crate) fn new_session<'g>(
     opts: Options,
     grammars: &'g Grammars<'g>,
     limits: Limits,
+    make_tables: impl FnOnce(
+        &'g Initial<'g>,
+        ValueRules,
+        &Limits,
+    ) -> SessionTables<'g>,
 ) -> (State<'g>, SessionTables<'g>) {
     let rules = ValueRules::unbounded()
         .capacity(opts.value_partition_capacity())
         .max_length(opts.value_max_length());
-    let tables = SessionTables::new(grammars.initial(), rules, &limits);
-    (State::new(opts, grammars, limits), tables)
-}
-
-/// Starts a reader stream without reverse value-lookup hash maps.
-pub(crate) fn new_reader_session<'g>(
-    opts: Options,
-    grammars: &'g Grammars<'g>,
-    limits: Limits,
-) -> (State<'g>, SessionTables<'g>) {
-    let rules = ValueRules::unbounded()
-        .capacity(opts.value_partition_capacity())
-        .max_length(opts.value_max_length());
-    let tables =
-        SessionTables::new_for_reader(grammars.initial(), rules, &limits);
+    let tables = make_tables(grammars.initial(), rules, &limits);
     (State::new(opts, grammars, limits), tables)
 }
 
@@ -229,6 +242,15 @@ pub(crate) enum Slot {
     /// that still decides the grammar. Its prefix is resolved with the
     /// namespace declarations in the stream (EXI §8.5.4.4.1).
     TypeText,
+}
+
+impl Slot {
+    /// A typed xsi:nil and every xsi:type travel with the structure
+    /// because they choose the grammar (EXI §9.2.1).
+    pub(crate) fn in_value_channel(self, name: NameId) -> bool {
+        matches!(self, Self::Str | Self::Typed(_) | Self::Lexical(_))
+            && name != XSI_TYPE
+    }
 }
 
 /// Open elements keep their index as the name table grows. Recursive

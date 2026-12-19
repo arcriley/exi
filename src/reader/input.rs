@@ -26,7 +26,7 @@ pub(super) struct Spill {
 }
 
 impl Spill {
-    pub(super) fn data(&self) -> &[u8] {
+    fn data(&self) -> &[u8] {
         &self.buf[self.pos..]
     }
     pub(super) fn len(&self) -> usize {
@@ -54,20 +54,16 @@ impl Spill {
     }
 }
 
-/// The octets a decode sees: `n` octets of the input (the ring, or the
-/// spill buffer), or with compression the unread part of the inflated
-/// stream `z`.
+/// The first `n` unread octets in the spill buffer or the two halves of
+/// the ring.
 pub(super) fn input_view<'a, const N: usize>(
     ring: &'a InputRing<N>,
-    spill: &'a [u8],
+    spill: &'a Spill,
     spilling: bool,
-    z: Option<&'a [u8]>,
     n: usize,
 ) -> (&'a [u8], &'a [u8]) {
-    if let Some(z) = z {
-        return (z, &[]);
-    }
-    let (a, b) = if spilling { (spill, &[][..]) } else { ring.filled() };
+    let (a, b) =
+        if spilling { (spill.data(), &[][..]) } else { ring.filled() };
     if n <= a.len() { (&a[..n], &[]) } else { (a, &b[..n - a.len()]) }
 }
 
@@ -251,14 +247,6 @@ impl<'g, const N: usize> Reader<'g, N> {
             .saturating_add(1 << 16)
     }
 
-    fn input(&self) -> (&[u8], &[u8]) {
-        if self.spilling {
-            (self.spill.data(), &[])
-        } else {
-            self.ring.filled()
-        }
-    }
-
     pub(super) fn available(&self) -> usize {
         if self.spilling { self.spill.len() } else { self.ring.len() }
     }
@@ -316,11 +304,6 @@ impl<'g, const N: usize> Reader<'g, N> {
             None if self.ended => Some((avail, true)),
             None => None,
         }
-    }
-
-    pub(super) fn limited(&self, n: usize) -> (&[u8], &[u8]) {
-        let (a, b) = self.input();
-        if n <= a.len() { (&a[..n], &[]) } else { (a, &b[..n - a.len()]) }
     }
 
     pub(super) fn spill_if_full(&mut self) {

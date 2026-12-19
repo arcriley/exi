@@ -29,27 +29,6 @@ pub(super) struct Session<'g> {
 }
 
 impl Session<'_> {
-    /// The URI and local name of a lexical xsi:type: an unbound prefix
-    /// leaves the URI empty and the whole text as the local name (EXI
-    /// §8.5.4.4.1).
-    fn resolve<'s>(&'s self, text: &'s str) -> (&'s str, &'s str) {
-        let text = text.trim();
-        let (prefix, local) = text.split_once(':').unwrap_or(("", text));
-        let uri = match prefix {
-            "xml" => "http://www.w3.org/XML/1998/namespace",
-            _ => self
-                .ns
-                .iter()
-                .rev()
-                .find(|b| b.1 == prefix)
-                .map_or("", |b| b.2.as_str()),
-        };
-        if uri.is_empty() && !prefix.is_empty() {
-            return ("", text);
-        }
-        (uri, local)
-    }
-
     /// Commit a complete production. The popped frame supplies the end
     /// name.
     pub(super) fn apply(&mut self, dec: &mut Decoded) -> Result<()> {
@@ -119,11 +98,17 @@ impl Session<'_> {
                         };
                         let text =
                             engine::value_str(&self.tables, r, &dec.text);
-                        let (uri, local) = self.resolve(text);
+                        let bindings = self
+                            .ns
+                            .iter()
+                            .rev()
+                            .map(|(_, p, u)| (p.as_str(), u.as_str()));
+                        let name =
+                            engine::resolve_qname(text.trim(), bindings);
                         let ty = self.st.xsi_type(
                             Slot::TypeText,
-                            uri,
-                            local,
+                            name.uri(),
+                            name.local_name(),
                             ErrorKind::Grammar,
                         )?;
                         self.st.on_xsi_type(term, code, ty)?;

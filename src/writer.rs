@@ -551,8 +551,7 @@ impl<'g, S: Sink> Writer<'g, S> {
                 ));
             }
         }
-        let (st, tables) =
-            engine::new_session(cfg.options.clone(), cfg.grammars, cfg.limits);
+        let (st, tables) = Self::new_session(&cfg);
         let cfg_counts = cfg.count_deviations;
         Ok(Writer {
             enc: Self::encoder(sink, &cfg),
@@ -608,14 +607,8 @@ impl<'g, S: Sink> Writer<'g, S> {
     pub fn reset(&mut self, sink: S) -> S {
         let fresh = Self::encoder(sink, &self.cfg);
         let old = core::mem::replace(&mut self.enc, fresh);
-        let (st, tables) = engine::new_session(
-            self.cfg.options.clone(),
-            self.cfg.grammars,
-            self.cfg.limits,
-        );
-        self.tables = tables;
+        (self.st, self.tables) = Self::new_session(&self.cfg);
         self.name_cache = NameCache::new();
-        self.st = st;
         self.started = false;
         self.poisoned = false;
         if let Some(mut p) = self.pending.take() {
@@ -692,6 +685,15 @@ impl<S: Sink> EventSink for Writer<'_, S> {
 }
 
 impl<'g, S: Sink> Writer<'g, S> {
+    fn new_session(cfg: &WriterConfig<'g>) -> (State<'g>, SessionTables<'g>) {
+        engine::new_session(
+            cfg.options.clone(),
+            cfg.grammars,
+            cfg.limits,
+            SessionTables::new,
+        )
+    }
+
     fn guard<T>(
         &mut self,
         f: impl FnOnce(&mut Self) -> Result<T>,

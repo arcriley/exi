@@ -17,7 +17,7 @@ use super::{DeviationKind, Pending, Writer, state, unencodable};
 use crate::coding::body::BodyEncoder;
 use crate::coding::datatypes::write_string;
 use crate::coding::{Encoder, Sink};
-use crate::engine::{self, Slot, Top, WriteCode, err};
+use crate::engine::{self, Prepared, Slot, Top, WriteCode, err};
 use crate::event::{Event, NsDecl};
 use crate::grammar::Terminal;
 use crate::tables::NameCache;
@@ -59,6 +59,17 @@ impl<'g, S: Sink> Writer<'g, S> {
             )?;
         self.st.check_depth()?;
         Ok((term, code))
+    }
+
+    fn write_characters(
+        &mut self,
+        code: WriteCode,
+        name: NameId,
+        prepared: Prepared,
+    ) -> Result<()> {
+        self.write_code(code)?;
+        self.value(name, prepared, false)?;
+        self.st.on_ch(code.code)
     }
 
     fn body(&mut self, ev: &Event<'_>) -> Result<()> {
@@ -176,9 +187,7 @@ impl<'g, S: Sink> Writer<'g, S> {
                     };
                 let name = self.st.stack.last().expect("checked above").name;
                 self.deviated(DeviationKind::Text, code.code, None);
-                self.write_code(code)?;
-                self.value(name, prepared, false)?;
-                self.st.on_ch(code.code)?;
+                self.write_characters(code, name, prepared)?;
                 self.in_start = false;
                 Ok(())
             }
@@ -215,9 +224,7 @@ impl<'g, S: Sink> Writer<'g, S> {
                                 "the element cannot end here",
                             ));
                         }
-                        self.write_code(code)?;
-                        self.value(f.name, prepared, false)?;
-                        self.st.on_ch(code.code)?;
+                        self.write_characters(code, f.name, prepared)?;
                         end = self.find(Terminal::EE)?;
                     }
                 }

@@ -12,9 +12,9 @@
 use alloc::string::String;
 
 use super::session::name;
-use super::{Phase, Reader};
+use super::{Phase, Reader, Session};
 use crate::coding::names::ValueRead;
-use crate::engine::{self, DVal, Decoded, err};
+use crate::engine::{self, DVal, err};
 use crate::error::Position;
 use crate::event::{Doctype, Event, EventMeta, NsDecl};
 use crate::grammar::Terminal;
@@ -72,41 +72,34 @@ pub(super) enum Out {
     SC,
 }
 
-/// A decoded value as the event carries it, avoiding `Box<str>`
-/// allocations for string-table hits and single-event literals.
-pub(super) fn out_val(
-    t: &SessionTables<'_>,
-    v: DVal,
-    text: &str,
-    str_buf: &mut String,
-    can_pin_hit: bool,
-) -> OutVal {
-    match v {
-        DVal::Str(r) => match r {
-            ValueRead::Hit(id) | ValueRead::Literal(Some(id))
-                if can_pin_hit =>
-            {
-                OutVal::Hit(id)
+impl Session<'_> {
+    /// Keep a string table ID only while its text cannot be evicted.
+    pub(super) fn retain_value(
+        &self,
+        v: DVal,
+        text: &str,
+        str_buf: &mut String,
+    ) -> OutVal {
+        let t = &self.tables;
+        match v {
+            DVal::Str(r) => {
+                if let ValueRead::Hit(id) | ValueRead::Literal(Some(id)) = r {
+                    if t.rules().get_capacity().is_none() && !self.st.in_sc() {
+                        return OutVal::Hit(id);
+                    }
+                }
+                let start = str_buf.len();
+                str_buf.push_str(engine::value_str(t, &r, text));
+                OutVal::Lit(start, str_buf.len())
             }
-            ValueRead::Hit(id) => {
-                let s = t.global_value_text(id);
-                let a = str_buf.len();
-                str_buf.push_str(s);
-                OutVal::Lit(a, str_buf.len())
+            DVal::QName(id, p) => {
+                OutVal::Typed(OwnedValue::QName(engine::owned_name(t, id, p)))
             }
-            ValueRead::Literal(_) => {
-                let a = str_buf.len();
-                str_buf.push_str(text);
-                OutVal::Lit(a, str_buf.len())
-            }
-        },
-        DVal::QName(id, p) => {
-            OutVal::Typed(OwnedValue::QName(engine::owned_name(t, id, p)))
+            DVal::Nil(b) => OutVal::Typed(OwnedValue::Bool(b)),
+            DVal::Typed(v) => OutVal::Typed(v),
+            // A value still in its channel.
+            DVal::None => OutVal::None,
         }
-        DVal::Nil(b) => OutVal::Typed(OwnedValue::Bool(b)),
-        DVal::Typed(v) => OutVal::Typed(v),
-        // A value still in its channel.
-        DVal::None => OutVal::None,
     }
 }
 
@@ -114,19 +107,11 @@ impl<'g, const N: usize> Reader<'g, N> {
     fn retain_event(&mut self) -> Out {
         let sess = self.sess.as_ref().unwrap();
         let dec = &mut self.dec;
-        let str_buf = &mut self.str_buf;
-        let can_pin_hit =
-            sess.tables.rules().get_capacity().is_none() && !sess.st.in_sc();
-        let value = |t: &SessionTables<'_>,
-                     dec: &mut Decoded,
-                     str_buf: &mut String|
-         -> OutVal {
-            out_val(
-                t,
+        let mut value = || {
+            sess.retain_value(
                 core::mem::take(&mut dec.value),
                 &dec.text,
-                str_buf,
-                can_pin_hit,
+                &mut self.str_buf,
             )
         };
         let Some(term) = dec.term else { return Out::SD };
@@ -141,9 +126,9 @@ impl<'g, const N: usize> Reader<'g, N> {
             }
             Terminal::AT(_) | Terminal::AtUri(_) | Terminal::AtAny => {
                 let (id, p) = dec.name.unwrap();
-                Out::AT(id, p, value(&sess.tables, dec, str_buf))
+                Out::AT(id, p, value())
             }
-            Terminal::CH => Out::CH(value(&sess.tables, dec, str_buf)),
+            Terminal::CH => Out::CH(value()),
             Terminal::NS => {
                 let (u, p, l) = dec.ns.unwrap();
                 Out::NS(u, p, l)

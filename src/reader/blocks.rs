@@ -13,7 +13,7 @@
 use alloc::string::String;
 
 use super::Reader;
-use super::delivery::{Out, out_val};
+use super::delivery::Out;
 use super::input::input_view;
 use crate::coding::{Decoder, body::BodyDecoder};
 use crate::engine::{self, Probe, err};
@@ -108,11 +108,7 @@ impl<'g, const N: usize> Reader<'g, N> {
                 b.z.start();
                 b.inflating = true;
             }
-            let (x, y) = if *spilling {
-                (spill.data(), &[][..])
-            } else {
-                ring.filled()
-            };
+            let (x, y) = input_view(ring, spill, *spilling, available);
             let part = if x.is_empty() { y } else { x };
             if part.is_empty() {
                 if ended {
@@ -232,57 +228,28 @@ impl<'g, const N: usize> Reader<'g, N> {
     /// Reads the next value of the block; `false` when more input is
     /// needed.
     fn read_value(&mut self) -> Result<bool> {
-        let inflated = self.inflated();
-        let (n, final_input) = if inflated {
-            (0, true)
-        } else {
-            let Some(l) = self.limit() else { return Ok(false) };
-            l
-        };
         let (qi, name, slot) = {
             let b = self.block.as_ref().expect("values imply a block");
             let p = &b.pending[b.order[b.next]];
             (p.qi, p.name, p.slot)
         };
-        let mut text = core::mem::take(&mut self.dec.text);
-        text.clear();
-        let Some((value, used)) = ('decode: {
-            let Reader { ring, spill, spilling, sess, block, str_buf, .. } =
-                self;
-            let z = block
-                .as_ref()
-                .filter(|_| inflated)
-                .map(|b| &b.z.out[b.z.pos..]);
-            let (a, b) = input_view(ring, spill.data(), *spilling, z, n);
-            let sess = sess.as_mut().expect("a block has a session");
-            let mut d = BodyDecoder::new(Coding::ByteAligned, a, b, 0);
-            let v = match engine::decode_value(
+        let value = self.read_body(|input, sess, dec| {
+            let mut d = input.decoder(Coding::ByteAligned);
+            dec.text.clear();
+            let v = engine::decode_value(
                 &sess.st,
                 &mut d,
                 &mut sess.tables,
                 slot,
                 name,
-                &mut text,
-            ) {
-                Ok(v) => v,
-                Err(e) if !final_input && e.kind() == ErrorKind::Truncated => {
-                    break 'decode None;
-                }
-                Err(e) => return Err(e),
-            };
-            let can_pin_hit = sess.tables.rules().get_capacity().is_none()
-                && !sess.st.in_sc();
-            Some((
-                out_val(&sess.tables, v, &text, str_buf, can_pin_hit),
-                d.bit_position(),
-            ))
-        }) else {
-            self.dec.text = text;
-            self.spill_if_full();
-            return Ok(false);
-        };
-        self.dec.text = text;
-        self.advance_input(used, inflated);
+                &mut dec.text,
+            )?;
+            Ok((v, d.bit_position()))
+        })?;
+        let Some(value) = value else { return Ok(false) };
+        let sess = self.sess.as_ref().expect("a block has a session");
+        let value =
+            sess.retain_value(value, &self.dec.text, &mut self.str_buf);
         match self.queue.get_mut(qi) {
             Some((Out::AT(_, _, v) | Out::CH(v), _)) => *v = value,
             _ => {

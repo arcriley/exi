@@ -121,3 +121,10 @@ required-features = ["std"]
 name = "sax"
 harness = false
 required-features = ["std", "xml"]
+
+# For libexi.so, the exi command and the Python module: about 8 % faster
+# in benches/throughput.rs, up to 19 % for decode-all. A Rust program
+# that depends on exi sets its own profile.
+[profile.release]
+codegen-units = 1
+lto = "fat"

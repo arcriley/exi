@@ -94,13 +94,14 @@
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+use core::cmp::Ordering;
 
 use crate::grammar::{GrammarSet, Terminal};
 use crate::tables::InitialEntries;
 use crate::value::{BinaryKind, DateTimeKind};
 use crate::{Error, ErrorKind, NameId, OwnedName, Result};
 
-fn schema_err(detail: &'static str) -> Error {
+pub(super) fn schema_err(detail: &'static str) -> Error {
     Error::new(ErrorKind::Schema, detail)
 }
 
@@ -164,6 +165,76 @@ pub enum Prod {
     SeAny { next: u32 },
     EE,
     Ch { ty: SimpleTypeId, next: u32 },
+}
+
+impl Prod {
+    /// The state the production leads to; `None` for EE.
+    pub(crate) fn next(&self) -> Option<u32> {
+        match self {
+            Prod::At { next, .. }
+            | Prod::AtUri { next, .. }
+            | Prod::AtAny { next }
+            | Prod::Se { next, .. }
+            | Prod::SeUri { next, .. }
+            | Prod::SeAny { next }
+            | Prod::Ch { next, .. } => Some(*next),
+            Prod::EE => None,
+        }
+    }
+
+    /// The same production leading to state `f(next)`.
+    pub(crate) fn map_next(&self, f: impl FnOnce(u32) -> u32) -> Prod {
+        let mut p = self.clone();
+        match &mut p {
+            Prod::At { next, .. }
+            | Prod::AtUri { next, .. }
+            | Prod::AtAny { next }
+            | Prod::Se { next, .. }
+            | Prod::SeUri { next, .. }
+            | Prod::SeAny { next }
+            | Prod::Ch { next, .. } => *next = f(*next),
+            Prod::EE => {}
+        }
+        p
+    }
+
+    /// The order EXI assigns event codes in: attributes by local name
+    /// then URI, then AT(uri:*) by URI, AT(*), SE, SE(uri:*), SE(*),
+    /// EE, CH. SE productions are equal, as are SE(uri:*) ones: theirs
+    /// is schema order.
+    pub(crate) fn code_order(&self, other: &Prod) -> Ordering {
+        fn rank(p: &Prod) -> u8 {
+            match p {
+                Prod::At { .. } => 1,
+                Prod::AtUri { .. } => 2,
+                Prod::AtAny { .. } => 3,
+                Prod::Se { .. } => 4,
+                Prod::SeUri { .. } => 5,
+                Prod::SeAny { .. } => 6,
+                Prod::EE => 7,
+                Prod::Ch { .. } => 8,
+            }
+        }
+        match (self, other) {
+            (Prod::At { name: a, .. }, Prod::At { name: b, .. }) => {
+                local_first(a).cmp(&local_first(b))
+            }
+            (Prod::AtUri { uri: a, .. }, Prod::AtUri { uri: b, .. }) => {
+                a.cmp(b)
+            }
+            _ => rank(self).cmp(&rank(other)),
+        }
+    }
+}
+
+/// A name's sort key in schema-informed grammars: local name, then URI.
+pub(super) fn local_first(n: &OwnedName) -> (&str, &str) {
+    (&n.local, &n.uri)
+}
+
+/// The states of a type whose content is one value.
+pub(crate) fn simple_states(ty: SimpleTypeId) -> Vec<Vec<Prod>> {
+    alloc::vec![alloc::vec![Prod::Ch { ty, next: 1 }], alloc::vec![Prod::EE]]
 }
 
 /// Builds a schema-informed [`GrammarSet`] in code.
@@ -301,13 +372,7 @@ impl GrammarBuilder {
         name: Option<OwnedName>,
         ty: SimpleTypeId,
     ) -> TypeId {
-        self.complex_type(
-            name,
-            alloc::vec![
-                alloc::vec![Prod::Ch { ty, next: 1 }],
-                alloc::vec![Prod::EE]
-            ],
-        )
+        self.complex_type(name, simple_states(ty))
     }
     /// A type with no content and no attributes: `[EE]`.
     ///
@@ -526,132 +591,28 @@ impl GrammarBuilder {
             return Err(schema_err("unknown type or element declaration"));
         }
 
-        // Initial entries: every name used.
-        let mut ib = InitialEntries::schema();
-        for (n, _, _) in &b.elements {
-            ib = ib.local(&n.uri, &n.local);
-        }
-        for n in b
-            .simple
-            .iter()
-            .filter_map(|(n, _)| n.as_ref())
-            .chain(b.types.iter().filter_map(|(n, _)| n.as_ref()))
-        {
-            ib = ib.local(&n.uri, &n.local);
-        }
-        for n in &b.extra_names {
-            ib = ib.local(&n.uri, &n.local);
-        }
-        for u in &b.extra_uris {
-            ib = ib.uri(u);
-        }
-        for (_, states) in &b.types {
-            for p in states.iter().flatten() {
-                match p {
-                    Prod::At { name, .. } => {
-                        ib = ib.local(&name.uri, &name.local)
-                    }
-                    Prod::AtUri { uri, .. } | Prod::SeUri { uri, .. } => {
-                        ib = ib.uri(uri)
-                    }
-                    _ => {}
-                }
-            }
-        }
-        let entries = ib.build()?;
-        use hashbrown::HashMap;
-        use rustc_hash::FxBuildHasher;
-
-        let uris = entries.uris();
-        let mut uri_ids =
-            HashMap::with_capacity_and_hasher(uris.len(), FxBuildHasher);
-        let mut local_ids = Vec::with_capacity(uris.len());
-        for (uri, name) in uris.into_iter().enumerate() {
-            uri_ids.insert(name, uri as u32);
-            let locals = entries.locals(uri as u32);
-            let mut ids =
-                HashMap::with_capacity_and_hasher(locals.len(), FxBuildHasher);
-            ids.extend(
-                locals
-                    .into_iter()
-                    .enumerate()
-                    .map(|(id, name)| (name, id as u32)),
-            );
-            local_ids.push(ids);
-        }
-        let uri_no = |u: &str| uri_ids[u];
-        let id_of = |n: &OwnedName| {
-            let uri = uri_no(&n.uri);
-            let local = local_ids[uri as usize][&*n.local];
-            NameId { uri, local }
-        };
-
+        let entries = b.entries()?;
+        let ids = NameIds::new(&entries);
         let elements: Vec<ElemDef> = b
             .elements
             .iter()
             .map(|(n, ty, nil)| ElemDef {
                 name: n.clone(),
-                id: id_of(n),
+                id: ids.name(n),
                 ty: *ty,
                 nillable: *nil,
             })
             .collect();
-        let mut closed = true;
-        let mut types = Vec::with_capacity(b.types.len());
-        let minimal: Vec<Vec<Vec<Prod>>> =
-            b.types.iter().map(|(_, st)| minimize(st)).collect();
-        for (i, ((name, _), states)) in
-            b.types.iter().zip(&minimal).enumerate()
-        {
-            let mut out = Vec::with_capacity(states.len());
-            for st in states {
-                let prods: Vec<IProd> = st
+        let types: Vec<TypeDef> = (b.types.iter().enumerate())
+            .map(|(i, (name, states))| {
+                let states: Vec<Vec<IProd>> = minimize(states)
                     .iter()
-                    .map(|p| {
-                        let (term, ty, elem) = match p {
-                            Prod::At { name, ty, .. } => {
-                                (Terminal::AT(id_of(name)), Some(*ty), None)
-                            }
-                            Prod::AtUri { uri, .. } => {
-                                (Terminal::AtUri(uri_no(uri)), None, None)
-                            }
-                            Prod::AtAny { .. } => {
-                                (Terminal::AtAny, None, None)
-                            }
-                            Prod::Se { element, .. } => (
-                                Terminal::SE(elements[element.0 as usize].id),
-                                None,
-                                Some(*element),
-                            ),
-                            Prod::SeUri { uri, .. } => {
-                                (Terminal::SeUri(uri_no(uri)), None, None)
-                            }
-                            Prod::SeAny { .. } => {
-                                (Terminal::SeAny, None, None)
-                            }
-                            Prod::EE => (Terminal::EE, None, None),
-                            Prod::Ch { ty, .. } => {
-                                (Terminal::CH, Some(*ty), None)
-                            }
-                        };
-                        if matches!(
-                            term,
-                            Terminal::AtUri(_)
-                                | Terminal::AtAny
-                                | Terminal::SeUri(_)
-                                | Terminal::SeAny
-                        ) {
-                            closed = false;
-                        }
-                        IProd { term, next: next_of(p).unwrap_or(0), ty, elem }
+                    .map(|st| {
+                        st.iter().map(|p| ids.prod(p, &elements)).collect()
                     })
                     .collect();
-                out.push(prods);
-            }
-            let content = out
-                .iter()
-                .position(|st| {
-                    !st.iter().any(|p| {
+                let has_at = |st: &Vec<IProd>| {
+                    st.iter().any(|p| {
                         matches!(
                             p.term,
                             Terminal::AT(_)
@@ -659,65 +620,162 @@ impl GrammarBuilder {
                                 | Terminal::AtAny
                         )
                     })
-                })
-                .unwrap_or(out.len()) as u32;
-            let t = TypeId(i as u32);
-            // Named types reachable through `derives`, starting from t.
-            let mut casts = Vec::new();
-            let mut todo = alloc::vec![t];
-            while let Some(x) = todo.pop() {
-                if casts.contains(&x) {
-                    continue;
+                };
+                let content = states.iter().position(|st| !has_at(st));
+                let t = TypeId(i as u32);
+                TypeDef {
+                    name: name.clone(),
+                    content: content.unwrap_or(states.len()) as u32,
+                    states,
+                    castable: b.castable.contains(&t),
+                    casts: b.casts(t),
                 }
-                casts.push(x);
-                todo.extend(
-                    b.derives
-                        .iter()
-                        .filter(|(_, base)| *base == x)
-                        .map(|(sub, _)| *sub),
-                );
-            }
-            casts.retain(|c| b.types[c.0 as usize].0.is_some());
-            types.push(TypeDef {
-                name: name.clone(),
-                states: out,
-                content,
-                castable: b.castable.contains(&t),
-                casts,
+            })
+            .collect();
+        let closed =
+            !types.iter().flat_map(|t| &t.states).flatten().any(|p| {
+                matches!(
+                    p.term,
+                    Terminal::AtUri(_)
+                        | Terminal::AtAny
+                        | Terminal::SeUri(_)
+                        | Terminal::SeAny
+                )
             });
-        }
 
-        let key = |e: &ElementId| {
-            let n = &elements[e.0 as usize].name;
-            (n.local.clone(), n.uri.clone())
-        };
+        let key = |e: &ElementId| local_first(&elements[e.0 as usize].name);
         let mut globals = b.globals.clone();
-        globals.sort_by_key(key);
-        globals.dedup_by(|a, c| key(a) == key(c));
-        let mut all: Vec<ElementId> =
-            (0..elements.len() as u32).map(ElementId).collect();
-        all.sort_by_key(key);
-        let mut fragment = Some(Vec::new());
-        for e in all {
-            let f = fragment.as_mut().expect("set above");
-            match f.last() {
-                Some(prev) if key(prev) == key(&e) => {
-                    let (p, q) =
-                        (&elements[prev.0 as usize], &elements[e.0 as usize]);
-                    if (p.ty, p.nillable) != (q.ty, q.nillable) {
-                        fragment = None;
-                        break;
-                    }
-                }
-                _ => f.push(e),
-            }
-        }
+        globals.sort_by(|x, y| key(x).cmp(&key(y)));
+        globals.dedup_by(|x, y| key(x) == key(y));
+        let fragment = fragment_content(&elements);
         let simple = b.simple.into_iter().map(|(_, r)| r).collect();
         let schema =
             Schema { simple, types, elements, globals, fragment, closed };
-        drop(local_ids);
-        drop(uri_ids);
+        drop(ids);
         Ok(GrammarSet::new(entries, Some(schema)))
+    }
+
+    /// The initial string-table entries: every name used.
+    fn entries(&self) -> Result<InitialEntries> {
+        let mut ib = InitialEntries::schema();
+        let names = (self.elements.iter().map(|(n, _, _)| n))
+            .chain(self.simple.iter().filter_map(|(n, _)| n.as_ref()))
+            .chain(self.types.iter().filter_map(|(n, _)| n.as_ref()))
+            .chain(&self.extra_names);
+        for n in names {
+            ib = ib.local(&n.uri, &n.local);
+        }
+        for u in &self.extra_uris {
+            ib = ib.uri(u);
+        }
+        for p in self.types.iter().flat_map(|(_, st)| st).flatten() {
+            match p {
+                Prod::At { name, .. } => ib = ib.local(&name.uri, &name.local),
+                Prod::AtUri { uri, .. } | Prod::SeUri { uri, .. } => {
+                    ib = ib.uri(uri)
+                }
+                _ => {}
+            }
+        }
+        ib.build()
+    }
+
+    /// The named types `t` may be cast to: those reachable through
+    /// `derives`, starting from `t` itself.
+    fn casts(&self, t: TypeId) -> Vec<TypeId> {
+        let mut casts = Vec::new();
+        let mut todo = alloc::vec![t];
+        while let Some(x) = todo.pop() {
+            if casts.contains(&x) {
+                continue;
+            }
+            casts.push(x);
+            todo.extend(
+                self.derives
+                    .iter()
+                    .filter(|(_, base)| *base == x)
+                    .map(|(sub, _)| *sub),
+            );
+        }
+        casts.retain(|c| self.types[c.0 as usize].0.is_some());
+        casts
+    }
+}
+
+/// The elements of FragmentContent, by local name then URI, one for
+/// each name; `None` when two declarations of a name differ.
+fn fragment_content(elements: &[ElemDef]) -> Option<Vec<ElementId>> {
+    let def = |e: &ElementId| &elements[e.0 as usize];
+    let mut all: Vec<ElementId> =
+        (0..elements.len() as u32).map(ElementId).collect();
+    all.sort_by(|x, y| {
+        local_first(&def(x).name).cmp(&local_first(&def(y).name))
+    });
+    let mut out: Vec<ElementId> = Vec::new();
+    for e in all {
+        match out.last().map(def) {
+            Some(p) if p.name == def(&e).name => {
+                if (p.ty, p.nillable) != (def(&e).ty, def(&e).nillable) {
+                    return None;
+                }
+            }
+            _ => out.push(e),
+        }
+    }
+    Some(out)
+}
+
+type Ids<'a> = hashbrown::HashMap<&'a str, u32, rustc_hash::FxBuildHasher>;
+
+/// The string-table numbers of the names used.
+struct NameIds<'a> {
+    uris: Ids<'a>,
+    locals: Vec<Ids<'a>>,
+}
+
+impl<'a> NameIds<'a> {
+    fn new(entries: &'a InitialEntries) -> Self {
+        let number = |names: Vec<&'a str>| -> Ids<'a> {
+            (0..).zip(names).map(|(id, name)| (name, id)).collect()
+        };
+        let uris = entries.uris();
+        let locals = (0..uris.len() as u32)
+            .map(|u| number(entries.locals(u)))
+            .collect();
+        NameIds { uris: number(uris), locals }
+    }
+
+    fn uri(&self, uri: &str) -> u32 {
+        self.uris[uri]
+    }
+
+    fn name(&self, n: &OwnedName) -> NameId {
+        let uri = self.uri(&n.uri);
+        NameId { uri, local: self.locals[uri as usize][&*n.local] }
+    }
+
+    /// The built form of a production.
+    fn prod(&self, p: &Prod, elements: &[ElemDef]) -> IProd {
+        let (term, ty, elem) = match p {
+            Prod::At { name, ty, .. } => {
+                (Terminal::AT(self.name(name)), Some(*ty), None)
+            }
+            Prod::AtUri { uri, .. } => {
+                (Terminal::AtUri(self.uri(uri)), None, None)
+            }
+            Prod::AtAny { .. } => (Terminal::AtAny, None, None),
+            Prod::Se { element, .. } => {
+                let id = elements[element.0 as usize].id;
+                (Terminal::SE(id), None, Some(*element))
+            }
+            Prod::SeUri { uri, .. } => {
+                (Terminal::SeUri(self.uri(uri)), None, None)
+            }
+            Prod::SeAny { .. } => (Terminal::SeAny, None, None),
+            Prod::EE => (Terminal::EE, None, None),
+            Prod::Ch { ty, .. } => (Terminal::CH, Some(*ty), None),
+        };
+        IProd { term, next: p.next().unwrap_or(0), ty, elem }
     }
 }
 
@@ -837,20 +895,6 @@ impl Schema {
 fn minimize(states: &[Vec<Prod>]) -> Vec<Vec<Prod>> {
     use hashbrown::HashMap;
     let n = states.len();
-    let shape = |p: &Prod| -> Prod {
-        let mut q = p.clone();
-        match &mut q {
-            Prod::At { next, .. }
-            | Prod::AtUri { next, .. }
-            | Prod::AtAny { next }
-            | Prod::Se { next, .. }
-            | Prod::SeUri { next, .. }
-            | Prod::SeAny { next }
-            | Prod::Ch { next, .. } => *next = 0,
-            Prod::EE => {}
-        }
-        q
-    };
     // States with the same productions, `next` aside, start in one
     // block.
     let mut block: Vec<u32> = alloc::vec![0; n];
@@ -859,7 +903,8 @@ fn minimize(states: &[Vec<Prod>]) -> Vec<Vec<Prod>> {
             HashMap::with_hasher(rustc_hash::FxBuildHasher);
         for (i, st) in states.iter().enumerate() {
             let k = ids.len() as u32;
-            block[i] = *ids.entry(st.iter().map(shape).collect()).or_insert(k);
+            let shape = st.iter().map(|p| p.map_next(|_| 0)).collect();
+            block[i] = *ids.entry(shape).or_insert(k);
         }
     }
     let count = refine(states, &mut block);
@@ -882,22 +927,7 @@ fn minimize(states: &[Vec<Prod>]) -> Vec<Vec<Prod>> {
         if out[b].is_none() {
             out[b] = Some(
                 st.iter()
-                    .map(|p| {
-                        let mut q = p.clone();
-                        match &mut q {
-                            Prod::At { next, .. }
-                            | Prod::AtUri { next, .. }
-                            | Prod::AtAny { next }
-                            | Prod::Se { next, .. }
-                            | Prod::SeUri { next, .. }
-                            | Prod::SeAny { next }
-                            | Prod::Ch { next, .. } => {
-                                *next = order[block[*next as usize] as usize]
-                            }
-                            Prod::EE => {}
-                        }
-                        q
-                    })
+                    .map(|p| p.map_next(|n| order[block[n as usize] as usize]))
                     .collect(),
             );
         }
@@ -921,7 +951,7 @@ fn refine(states: &[Vec<Prod>], block: &mut [u32]) -> usize {
     let mut into: Vec<Vec<(u32, u32)>> = alloc::vec![Vec::new(); n];
     for (i, st) in states.iter().enumerate() {
         for (l, p) in st.iter().enumerate() {
-            if let Some(t) = next_of(p) {
+            if let Some(t) = p.next() {
                 into[t as usize].push((l as u32, i as u32));
             }
         }
@@ -1002,32 +1032,6 @@ fn refine(states: &[Vec<Prod>], block: &mut [u32]) -> usize {
     start.len()
 }
 
-fn rank(p: &Prod) -> u8 {
-    match p {
-        Prod::At { .. } => 1,
-        Prod::AtUri { .. } => 2,
-        Prod::AtAny { .. } => 3,
-        Prod::Se { .. } => 4,
-        Prod::SeUri { .. } => 5,
-        Prod::SeAny { .. } => 6,
-        Prod::EE => 7,
-        Prod::Ch { .. } => 8,
-    }
-}
-
-fn next_of(p: &Prod) -> Option<u32> {
-    match p {
-        Prod::At { next, .. }
-        | Prod::AtUri { next, .. }
-        | Prod::AtAny { next }
-        | Prod::Se { next, .. }
-        | Prod::SeUri { next, .. }
-        | Prod::SeAny { next }
-        | Prod::Ch { next, .. } => Some(*next),
-        Prod::EE => None,
-    }
-}
-
 fn check_rep(
     rep: &Representation,
     all: &[(Option<OwnedName>, Representation)],
@@ -1079,7 +1083,7 @@ fn check_state(
         return Err(schema_err("a state with no productions"));
     }
     for (i, p) in state.iter().enumerate() {
-        if next_of(p).is_some_and(|n| n as usize >= n_states) {
+        if p.next().is_some_and(|n| n as usize >= n_states) {
             return Err(schema_err(
                 "a production names a state that does not exist",
             ));
@@ -1100,18 +1104,13 @@ fn check_state(
         if i == 0 {
             continue;
         }
-        let q = &state[i - 1];
-        let (rq, rp) = (rank(q), rank(p));
-        let ordered = match (q, p) {
-            _ if rq < rp => true,
-            _ if rq > rp => false,
-            (Prod::At { name: a, .. }, Prod::At { name: b, .. }) => {
-                (&*a.local, &*a.uri) < (&*b.local, &*b.uri)
+        let ordered = match state[i - 1].code_order(p) {
+            Ordering::Less => true,
+            // Schema order; duplicates below.
+            Ordering::Equal => {
+                matches!(p, Prod::Se { .. } | Prod::SeUri { .. })
             }
-            (Prod::AtUri { uri: a, .. }, Prod::AtUri { uri: b, .. }) => a < b,
-            (Prod::Se { .. }, Prod::Se { .. })
-            | (Prod::SeUri { .. }, Prod::SeUri { .. }) => true, /* schema order; duplicates below */
-            _ => false, // a second AT(*), SE(*), EE or CH
+            Ordering::Greater => false,
         };
         if !ordered {
             return Err(schema_err(

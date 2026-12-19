@@ -117,10 +117,6 @@ use alloc::vec::Vec;
 use crate::grammar::{EventCode, Terminal};
 use crate::{Error, ErrorKind, Options, Preserve, Result};
 
-fn limit() -> Error {
-    Error::new(ErrorKind::Limit, "max_learned_productions reached")
-}
-
 fn internal(detail: &'static str) -> Error {
     Error::new(ErrorKind::Internal, detail)
 }
@@ -280,42 +276,25 @@ impl ElementGrammar {
         l: Learn,
         budget: &mut u64,
     ) -> Result<()> {
-        let t = match l {
-            Learn::SE(q) => Terminal::SE(q),
-            Learn::XsiType(q)
-                if self.start_tag.has_one_part(Terminal::AT(q)) =>
-            {
-                return Ok(());
+        match l {
+            Learn::SE(q) => self.start_tag.learn(Terminal::SE(q), budget),
+            Learn::AT(q) => self.start_tag.learn(Terminal::AT(q), budget),
+            Learn::XsiType(q) => {
+                self.start_tag.learn_once(Terminal::AT(q), budget)
             }
-            Learn::AT(q) | Learn::XsiType(q) => Terminal::AT(q),
-            Learn::CH if self.start_tag.has_one_part(Terminal::CH) => {
-                return Ok(());
-            }
-            Learn::CH => Terminal::CH,
-            Learn::EE if self.start_tag.has_one_part(Terminal::EE) => {
-                return Ok(());
-            }
-            Learn::EE => Terminal::EE,
-        };
-        spend(budget)?;
-        self.start_tag.insert_front(t);
-        Ok(())
+            Learn::CH => self.start_tag.learn_once(Terminal::CH, budget),
+            Learn::EE => self.start_tag.learn_once(Terminal::EE, budget),
+        }
     }
     /// Learns in ElementContent: `SE` and `CH` only.
     pub fn learn_content(&mut self, l: Learn, budget: &mut u64) -> Result<()> {
-        let t = match l {
-            Learn::SE(q) => Terminal::SE(q),
-            Learn::CH if self.content.has_one_part(Terminal::CH) => {
-                return Ok(());
-            }
-            Learn::CH => Terminal::CH,
+        match l {
+            Learn::SE(q) => self.content.learn(Terminal::SE(q), budget),
+            Learn::CH => self.content.learn_once(Terminal::CH, budget),
             Learn::EE | Learn::AT(_) | Learn::XsiType(_) => {
-                return Err(internal("ElementContent learns only SE and CH"));
+                Err(internal("ElementContent learns only SE and CH"))
             }
-        };
-        spend(budget)?;
-        self.content.insert_front(t);
-        Ok(())
+        }
     }
 }
 
@@ -379,9 +358,7 @@ impl TopLevel {
         if self.end.is_some() {
             return Err(internal("a document's top level does not learn"));
         }
-        spend(budget)?;
-        self.content.insert_front(Terminal::SE(name));
-        Ok(())
+        self.content.learn(Terminal::SE(name), budget)
     }
 }
 
@@ -437,8 +414,20 @@ impl CodeTable {
         self.entries.push((t, EventCode::new(parts)));
     }
 
-    fn has_one_part(&self, t: Terminal) -> bool {
-        self.entries.iter().any(|(x, c)| *x == t && c.len() == 1)
+    /// Learns `t` for one unit of `budget`.
+    fn learn(&mut self, t: Terminal, budget: &mut u64) -> Result<()> {
+        spend(budget)?;
+        self.insert_front(t);
+        Ok(())
+    }
+
+    /// As [`learn`](Self::learn), unless `t` already has a code of one
+    /// part.
+    fn learn_once(&mut self, t: Terminal, budget: &mut u64) -> Result<()> {
+        if self.entries.iter().any(|(x, c)| *x == t && c.len() == 1) {
+            return Ok(());
+        }
+        self.learn(t, budget)
     }
 
     /// Adds `t` with code 0 and shifts the first part of every other
@@ -454,7 +443,10 @@ impl CodeTable {
 /// Spends one unit of the learning budget, or fails without change.
 fn spend(budget: &mut u64) -> Result<()> {
     if *budget == 0 {
-        return Err(limit());
+        return Err(Error::new(
+            ErrorKind::Limit,
+            "max_learned_productions reached",
+        ));
     }
     *budget -= 1;
     Ok(())

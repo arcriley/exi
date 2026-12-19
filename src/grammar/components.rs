@@ -20,9 +20,10 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 
+pub(crate) use crate::grammar::informed::simple_states;
 use crate::grammar::informed::{
     ElementId, GrammarBuilder, IntegerRep, Prod, Representation, SimpleTypeId,
-    TypeId,
+    TypeId, local_first,
 };
 use crate::value::{BinaryKind, DateTimeKind};
 use crate::{Error, ErrorKind, OwnedName, Result};
@@ -67,192 +68,70 @@ pub(crate) type Builtin = (
     Option<&'static str>,
 );
 
+const fn plain(name: &'static str, base: &'static str, prim: Prim) -> Builtin {
+    (name, base, prim, None, None, None)
+}
+
+const fn integer(
+    name: &'static str,
+    base: &'static str,
+    min: Option<i128>,
+    max: Option<i128>,
+) -> Builtin {
+    (name, base, Prim::Integer, min, max, None)
+}
+
+const fn list(name: &'static str, item: &'static str) -> Builtin {
+    (name, "anySimpleType", Prim::None, None, None, Some(item))
+}
+
+#[rustfmt::skip] // one type on each line
 pub(crate) const BUILTINS: &[Builtin] = &[
-    ("anySimpleType", "anyType", Prim::String, None, None, None),
-    ("string", "anySimpleType", Prim::String, None, None, None),
-    ("boolean", "anySimpleType", Prim::Boolean, None, None, None),
-    ("decimal", "anySimpleType", Prim::Decimal, None, None, None),
-    ("float", "anySimpleType", Prim::Float, None, None, None),
-    ("double", "anySimpleType", Prim::Float, None, None, None),
-    ("duration", "anySimpleType", Prim::String, None, None, None),
-    (
-        "dateTime",
-        "anySimpleType",
-        Prim::DateTime(DateTimeKind::DateTime),
-        None,
-        None,
-        None,
-    ),
-    (
-        "time",
-        "anySimpleType",
-        Prim::DateTime(DateTimeKind::Time),
-        None,
-        None,
-        None,
-    ),
-    (
-        "date",
-        "anySimpleType",
-        Prim::DateTime(DateTimeKind::Date),
-        None,
-        None,
-        None,
-    ),
-    (
-        "gYearMonth",
-        "anySimpleType",
-        Prim::DateTime(DateTimeKind::GYearMonth),
-        None,
-        None,
-        None,
-    ),
-    (
-        "gYear",
-        "anySimpleType",
-        Prim::DateTime(DateTimeKind::GYear),
-        None,
-        None,
-        None,
-    ),
-    (
-        "gMonthDay",
-        "anySimpleType",
-        Prim::DateTime(DateTimeKind::GMonthDay),
-        None,
-        None,
-        None,
-    ),
-    (
-        "gDay",
-        "anySimpleType",
-        Prim::DateTime(DateTimeKind::GDay),
-        None,
-        None,
-        None,
-    ),
-    (
-        "gMonth",
-        "anySimpleType",
-        Prim::DateTime(DateTimeKind::GMonth),
-        None,
-        None,
-        None,
-    ),
-    (
-        "hexBinary",
-        "anySimpleType",
-        Prim::Binary(BinaryKind::Hex),
-        None,
-        None,
-        None,
-    ),
-    (
-        "base64Binary",
-        "anySimpleType",
-        Prim::Binary(BinaryKind::Base64),
-        None,
-        None,
-        None,
-    ),
-    ("anyURI", "anySimpleType", Prim::String, None, None, None),
-    ("QName", "anySimpleType", Prim::QName, None, None, None),
-    ("NOTATION", "anySimpleType", Prim::QName, None, None, None),
-    ("normalizedString", "string", Prim::String, None, None, None),
-    ("token", "normalizedString", Prim::String, None, None, None),
-    ("language", "token", Prim::String, None, None, None),
-    ("Name", "token", Prim::String, None, None, None),
-    ("NCName", "Name", Prim::String, None, None, None),
-    ("ID", "NCName", Prim::String, None, None, None),
-    ("IDREF", "NCName", Prim::String, None, None, None),
-    ("ENTITY", "NCName", Prim::String, None, None, None),
-    ("NMTOKEN", "token", Prim::String, None, None, None),
-    ("IDREFS", "anySimpleType", Prim::None, None, None, Some("IDREF")),
-    ("ENTITIES", "anySimpleType", Prim::None, None, None, Some("ENTITY")),
-    ("NMTOKENS", "anySimpleType", Prim::None, None, None, Some("NMTOKEN")),
-    ("integer", "decimal", Prim::Integer, None, None, None),
-    ("nonPositiveInteger", "integer", Prim::Integer, None, Some(0), None),
-    (
-        "negativeInteger",
-        "nonPositiveInteger",
-        Prim::Integer,
-        None,
-        Some(-1),
-        None,
-    ),
-    (
-        "long",
-        "integer",
-        Prim::Integer,
-        Some(i64::MIN as i128),
-        Some(i64::MAX as i128),
-        None,
-    ),
-    (
-        "int",
-        "long",
-        Prim::Integer,
-        Some(i32::MIN as i128),
-        Some(i32::MAX as i128),
-        None,
-    ),
-    (
-        "short",
-        "int",
-        Prim::Integer,
-        Some(i16::MIN as i128),
-        Some(i16::MAX as i128),
-        None,
-    ),
-    (
-        "byte",
-        "short",
-        Prim::Integer,
-        Some(i8::MIN as i128),
-        Some(i8::MAX as i128),
-        None,
-    ),
-    ("nonNegativeInteger", "integer", Prim::Integer, Some(0), None, None),
-    (
-        "unsignedLong",
-        "nonNegativeInteger",
-        Prim::Integer,
-        Some(0),
-        Some(u64::MAX as i128),
-        None,
-    ),
-    (
-        "unsignedInt",
-        "unsignedLong",
-        Prim::Integer,
-        Some(0),
-        Some(u32::MAX as i128),
-        None,
-    ),
-    (
-        "unsignedShort",
-        "unsignedInt",
-        Prim::Integer,
-        Some(0),
-        Some(u16::MAX as i128),
-        None,
-    ),
-    (
-        "unsignedByte",
-        "unsignedShort",
-        Prim::Integer,
-        Some(0),
-        Some(u8::MAX as i128),
-        None,
-    ),
-    (
-        "positiveInteger",
-        "nonNegativeInteger",
-        Prim::Integer,
-        Some(1),
-        None,
-        None,
-    ),
+    plain("anySimpleType", "anyType", Prim::String),
+    plain("string", "anySimpleType", Prim::String),
+    plain("boolean", "anySimpleType", Prim::Boolean),
+    plain("decimal", "anySimpleType", Prim::Decimal),
+    plain("float", "anySimpleType", Prim::Float),
+    plain("double", "anySimpleType", Prim::Float),
+    plain("duration", "anySimpleType", Prim::String),
+    plain("dateTime", "anySimpleType", Prim::DateTime(DateTimeKind::DateTime)),
+    plain("time", "anySimpleType", Prim::DateTime(DateTimeKind::Time)),
+    plain("date", "anySimpleType", Prim::DateTime(DateTimeKind::Date)),
+    plain("gYearMonth", "anySimpleType", Prim::DateTime(DateTimeKind::GYearMonth)),
+    plain("gYear", "anySimpleType", Prim::DateTime(DateTimeKind::GYear)),
+    plain("gMonthDay", "anySimpleType", Prim::DateTime(DateTimeKind::GMonthDay)),
+    plain("gDay", "anySimpleType", Prim::DateTime(DateTimeKind::GDay)),
+    plain("gMonth", "anySimpleType", Prim::DateTime(DateTimeKind::GMonth)),
+    plain("hexBinary", "anySimpleType", Prim::Binary(BinaryKind::Hex)),
+    plain("base64Binary", "anySimpleType", Prim::Binary(BinaryKind::Base64)),
+    plain("anyURI", "anySimpleType", Prim::String),
+    plain("QName", "anySimpleType", Prim::QName),
+    plain("NOTATION", "anySimpleType", Prim::QName),
+    plain("normalizedString", "string", Prim::String),
+    plain("token", "normalizedString", Prim::String),
+    plain("language", "token", Prim::String),
+    plain("Name", "token", Prim::String),
+    plain("NCName", "Name", Prim::String),
+    plain("ID", "NCName", Prim::String),
+    plain("IDREF", "NCName", Prim::String),
+    plain("ENTITY", "NCName", Prim::String),
+    plain("NMTOKEN", "token", Prim::String),
+    list("IDREFS", "IDREF"),
+    list("ENTITIES", "ENTITY"),
+    list("NMTOKENS", "NMTOKEN"),
+    integer("integer", "decimal", None, None),
+    integer("nonPositiveInteger", "integer", None, Some(0)),
+    integer("negativeInteger", "nonPositiveInteger", None, Some(-1)),
+    integer("long", "integer", Some(i64::MIN as i128), Some(i64::MAX as i128)),
+    integer("int", "long", Some(i32::MIN as i128), Some(i32::MAX as i128)),
+    integer("short", "int", Some(i16::MIN as i128), Some(i16::MAX as i128)),
+    integer("byte", "short", Some(i8::MIN as i128), Some(i8::MAX as i128)),
+    integer("nonNegativeInteger", "integer", Some(0), None),
+    integer("unsignedLong", "nonNegativeInteger", Some(0), Some(u64::MAX as i128)),
+    integer("unsignedInt", "unsignedLong", Some(0), Some(u32::MAX as i128)),
+    integer("unsignedShort", "unsignedInt", Some(0), Some(u16::MAX as i128)),
+    integer("unsignedByte", "unsignedShort", Some(0), Some(u8::MAX as i128)),
+    integer("positiveInteger", "nonNegativeInteger", Some(1), None),
 ];
 
 /// What a simple type is, beyond its representation: what derived types
@@ -486,9 +365,7 @@ pub(crate) fn assemble(
         Content::Model(m) => content_states(m, p.mixed, string, max_states)?,
     };
     let mut attrs = p.attrs.clone();
-    attrs.sort_by(|a, b| {
-        (&*a.name.local, &*a.name.uri).cmp(&(&*b.name.local, &*b.name.uri))
-    });
+    attrs.sort_by(|a, b| local_first(&a.name).cmp(&local_first(&b.name)));
     let n = attrs.len() as u32;
     let wild: Vec<Prod> = match &p.wild {
         None => Vec::new(),
@@ -499,7 +376,7 @@ pub(crate) fn assemble(
             .collect(),
     };
     let with_wild = |state: u32| {
-        wild.iter().map(|w| set_next(w, state)).collect::<Vec<_>>()
+        wild.iter().map(|w| w.map_next(|_| state)).collect::<Vec<_>>()
     };
     // The start tag's last state is a copy of the content's first,
     // with the wildcard; without a wildcard it is the content's
@@ -507,19 +384,16 @@ pub(crate) fn assemble(
     let copy = !wild.is_empty();
     let off = n + copy as u32;
     let shift = |prods: &[Prod]| {
-        prods.iter().map(|q| shift_next(q, off)).collect::<Vec<_>>()
+        prods.iter().map(|q| q.map_next(|n| n + off)).collect::<Vec<_>>()
     };
-    let mut states: Vec<Vec<Prod>> =
+    // Built from the last start tag state back to the first.
+    let mut out: Vec<Vec<Prod>> =
         Vec::with_capacity(off as usize + content.len());
-    // Built from the last attribute back to the first.
     let mut after: Vec<Prod> = shift(&content[0]);
     if copy {
-        let mut s = after.clone();
-        s.extend(with_wild(n));
-        after = s.clone();
-        states.push(s);
+        after.extend(with_wild(n));
+        out.push(after.clone());
     }
-    let mut rev: Vec<Vec<Prod>> = Vec::new();
     for i in (0..n).rev() {
         let a = &attrs[i as usize];
         // State i + 1 is the next attribute's, or, after the last,
@@ -540,14 +414,10 @@ pub(crate) fn assemble(
         }
         sort_prods(&mut s);
         after = s.clone();
-        rev.push(s);
+        out.push(s);
     }
-    rev.reverse();
-    let mut out = rev;
-    out.extend(states);
-    for c in &content {
-        out.push(shift(c));
-    }
+    out.reverse();
+    out.extend(content.iter().map(|c| shift(c)));
     for s in &mut out {
         sort_prods(s);
     }
@@ -579,10 +449,11 @@ fn content_states(
         return Ok(alloc::vec![s]);
     }
     let mut g = Glushkov {
+        max_states,
         budget: max_states.saturating_mul(WORK_PER_STATE),
         ..Glushkov::default()
     };
-    let f = g.particle(m, max_states)?;
+    let f = g.particle(m)?;
     // Each position's group keys: rank, then first appearance.
     let ranks: Vec<Vec<(u8, usize)>> = g
         .keys
@@ -633,10 +504,7 @@ fn content_states(
                 Some(&j) => j,
                 None => {
                     if sets.len() >= max_states {
-                        return Err(Error::new(
-                            ErrorKind::Limit,
-                            "a content model with more states than max_states",
-                        ));
+                        return Err(too_many_states());
                     }
                     let j = sets.len();
                     state_index.insert(target.clone(), j);
@@ -661,6 +529,13 @@ fn content_states(
         i += 1;
     }
     Ok(out)
+}
+
+fn too_many_states() -> Error {
+    Error::new(
+        ErrorKind::Limit,
+        "a content model with more states than max_states",
+    )
 }
 
 fn collect_all_prods(term: &Term, out: &mut Vec<Prod>) {
@@ -732,6 +607,8 @@ struct Glushkov {
     /// Follow entries added and read so far, and the most allowed.
     work: usize,
     budget: usize,
+    /// The most positions allowed.
+    max_states: usize,
 }
 
 struct Frag {
@@ -778,28 +655,25 @@ impl Glushkov {
         Ok(Frag { nullable: a.nullable && b.nullable, first, last })
     }
 
-    /// `ErrorKind::Limit` once the positions pass `cap`.
-    fn room(&self, cap: usize) -> Result<()> {
-        if self.keys.len() > cap {
-            return Err(Error::new(
-                ErrorKind::Limit,
-                "a content model with more states than max_states",
-            ));
+    /// `ErrorKind::Limit` once the positions pass `max_states`.
+    fn room(&self) -> Result<()> {
+        if self.keys.len() > self.max_states {
+            return Err(too_many_states());
         }
         Ok(())
     }
 
-    fn particle(&mut self, p: &Particle, cap: usize) -> Result<Frag> {
-        self.room(cap)?;
+    fn particle(&mut self, p: &Particle) -> Result<Frag> {
+        self.room()?;
         let mut out = Self::empty();
         for _ in 0..p.min {
-            let t = self.term(&p.term, cap)?;
+            let t = self.term(&p.term)?;
             out = self.seq(out, t)?;
-            self.room(cap)?;
+            self.room()?;
         }
         match p.max {
             None => {
-                let t = self.term(&p.term, cap)?;
+                let t = self.term(&p.term)?;
                 self.spend(t.last.len().saturating_mul(t.first.len()))?;
                 for &l in &t.last {
                     let f: Vec<usize> = t.first.iter().copied().collect();
@@ -817,8 +691,8 @@ impl Glushkov {
                 // and not their cube.
                 let mut copies = Vec::new();
                 for _ in p.min..max {
-                    copies.push(self.term(&p.term, cap)?);
-                    self.room(cap)?;
+                    copies.push(self.term(&p.term)?);
+                    self.room()?;
                 }
                 let mut rest = Self::empty();
                 for t in copies.into_iter().rev() {
@@ -830,7 +704,7 @@ impl Glushkov {
         Ok(out)
     }
 
-    fn term(&mut self, t: &Term, cap: usize) -> Result<Frag> {
+    fn term(&mut self, t: &Term) -> Result<Frag> {
         match t {
             Term::Elem(es) => {
                 let keys: Vec<TermKey> = es
@@ -848,19 +722,16 @@ impl Glushkov {
             Term::Seq(items) => {
                 let mut out = Self::empty();
                 for it in items {
-                    let f = self.particle(it, cap)?;
+                    let f = self.particle(it)?;
                     out = self.seq(out, f)?;
                 }
                 Ok(out)
             }
             Term::Choice(items) | Term::All(items) => {
-                let mut out = Frag {
-                    nullable: items.is_empty(),
-                    first: BTreeSet::new(),
-                    last: BTreeSet::new(),
-                };
+                let mut out =
+                    Frag { nullable: items.is_empty(), ..Self::empty() };
                 for it in items {
-                    let f = self.particle(it, cap)?;
+                    let f = self.particle(it)?;
                     out.nullable |= f.nullable;
                     out.first.extend(f.first);
                     out.last.extend(f.last);
@@ -882,64 +753,12 @@ impl Glushkov {
     }
 }
 
-pub(crate) fn simple_states(st: SimpleTypeId) -> Vec<Vec<Prod>> {
-    alloc::vec![
-        alloc::vec![Prod::Ch { ty: st, next: 1 }],
-        alloc::vec![Prod::EE]
-    ]
-}
-
-fn set_next(p: &Prod, n: u32) -> Prod {
-    match p {
-        Prod::AtAny { .. } => Prod::AtAny { next: n },
-        Prod::AtUri { uri, .. } => Prod::AtUri { uri: uri.clone(), next: n },
-        other => other.clone(),
-    }
-}
-
-fn shift_next(p: &Prod, by: u32) -> Prod {
-    let mut q = p.clone();
-    match &mut q {
-        Prod::At { next, .. }
-        | Prod::AtUri { next, .. }
-        | Prod::AtAny { next }
-        | Prod::Se { next, .. }
-        | Prod::SeUri { next, .. }
-        | Prod::SeAny { next }
-        | Prod::Ch { next, .. } => *next += by,
-        Prod::EE => {}
-    }
-    q
-}
-
 /// Orders a state's productions as EXI assigns event codes: attributes
 /// by local name then URI, then AT(uri:*) by URI, AT(*), the SE
 /// productions in the order given (schema order), SE(uri:*), SE(*), EE,
 /// CH. The sort is stable, so SE order is kept.
 pub(crate) fn sort_prods(s: &mut Vec<Prod>) {
-    fn rank(p: &Prod) -> u8 {
-        match p {
-            Prod::At { .. } => 1,
-            Prod::AtUri { .. } => 2,
-            Prod::AtAny { .. } => 3,
-            Prod::Se { .. } => 4,
-            Prod::SeUri { .. } => 5,
-            Prod::SeAny { .. } => 6,
-            Prod::EE => 7,
-            Prod::Ch { .. } => 8,
-        }
-    }
-    s.sort_by(|a, b| {
-        rank(a).cmp(&rank(b)).then_with(|| match (a, b) {
-            (Prod::At { name: x, .. }, Prod::At { name: y, .. }) => {
-                (&*x.local, &*x.uri).cmp(&(&*y.local, &*y.uri))
-            }
-            (Prod::AtUri { uri: x, .. }, Prod::AtUri { uri: y, .. }) => {
-                x.cmp(y)
-            }
-            _ => core::cmp::Ordering::Equal,
-        })
-    });
+    s.sort_by(Prod::code_order);
     s.dedup_by(|a, b| match (&*a, &*b) {
         (Prod::AtAny { .. }, Prod::AtAny { .. }) | (Prod::EE, Prod::EE) => {
             true

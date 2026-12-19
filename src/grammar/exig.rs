@@ -78,7 +78,8 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use crate::grammar::informed::{
-    ElementId, IntegerRep, Prod, Representation, SimpleTypeId, TypeId,
+    ElementId, IProd, IntegerRep, Prod, Representation, Schema, SimpleTypeId,
+    TypeId, local_first, schema_err, simple_states,
 };
 use crate::grammar::{GrammarSet, Terminal};
 use crate::header::Header;
@@ -97,10 +98,6 @@ pub const EXIG_NS: &str = "urn:exig:draft-1";
 
 /// The EXIG schema, `schemas/exig-1.xsd`.
 pub const EXIG_SCHEMA: &str = include_str!("../../schemas/exig-1.xsd");
-
-fn schema_err(detail: &'static str) -> Error {
-    Error::new(ErrorKind::Schema, detail)
-}
 
 // =======================================================================================
 // The model: a grammar set as builder input, in canonical order
@@ -147,31 +144,22 @@ impl Model {
             )
         };
         let mut w = Walk {
-            tmap: alloc::vec![None; s.types.len()],
-            emap: alloc::vec![None; s.elements.len()],
-            smap: alloc::vec![None; s.simple.len()],
+            types: Numbered::new(s.types.len()),
+            elements: Numbered::new(s.elements.len()),
+            simple: Numbered::new(s.simple.len()),
             walked: alloc::vec![false; s.types.len()],
-            ..Walk::default()
         };
         // Named types first: the XML Schema built-in types by local
         // name, then the others by URI then local name.
         let mut named: Vec<usize> = (0..s.types.len())
             .filter(|&i| s.types[i].name.is_some())
             .collect();
-        named.sort_by(|&a, &b| {
-            let (x, y) = (
-                s.types[a].name.as_ref().expect("named"),
-                s.types[b].name.as_ref().expect("named"),
-            );
-            (&*x.uri != XS, &*x.uri, &*x.local).cmp(&(
-                &*y.uri != XS,
-                &*y.uri,
-                &*y.local,
-            ))
+        named.sort_by_key(|&i| {
+            let n = s.types[i].name.as_ref().expect("named");
+            (&*n.uri != XS, &*n.uri, &*n.local)
         });
         for &t in &named {
-            w.tmap[t] = Some(w.torder.len() as u32);
-            w.torder.push(t);
+            w.types.add(t);
         }
         // Then a depth-first walk from the built-in types (so their
         // simple types come first too), the globals, then the other
@@ -182,10 +170,7 @@ impl Model {
             }
         }
         let mut globals: Vec<ElementId> = s.globals.clone();
-        globals.sort_by(|a, b| {
-            let (x, y) = (&s.elem(*a).name, &s.elem(*b).name);
-            (&*x.local, &*x.uri).cmp(&(&*y.local, &*y.uri))
-        });
+        globals.sort_by_key(|g| local_first(&s.elem(*g).name));
         for g in &globals {
             w.element(s, g.0 as usize);
         }
@@ -213,46 +198,34 @@ impl Model {
                 m.strings.push((uri.to_string(), locals));
             }
         }
-        for &old in &w.sorder {
+        for &old in &w.simple.order {
             m.simple.push(match &s.simple[old] {
-                Representation::List(i) => Representation::List(SimpleTypeId(
-                    w.smap[i.0 as usize].expect("walked"),
-                )),
+                Representation::List(i) => {
+                    Representation::List(w.simple_id(*i))
+                }
                 Representation::Enumeration { values, base } => {
                     Representation::Enumeration {
                         values: values.clone(),
-                        base: SimpleTypeId(
-                            w.smap[base.0 as usize].expect("walked"),
-                        ),
+                        base: w.simple_id(*base),
                     }
                 }
                 r => r.clone(),
             });
         }
-        for &old in &w.torder {
+        for &old in &w.types.order {
             let td = &s.types[old];
             let order = state_order(&td.states);
-            let mut states = Vec::with_capacity(order.len());
-            for &st in &order {
-                let new_state = |n: u32| {
-                    order
-                        .iter()
-                        .position(|&o| o == n as usize)
-                        .expect("reachable") as u32
-                };
+            let mut states = Vec::with_capacity(order.order.len());
+            for &st in &order.order {
                 let prods = td.states[st]
                     .iter()
                     .map(|p| {
-                        let next = new_state(p.next);
+                        let next = order.get(p.next);
+                        let ty = || w.simple_id(p.ty.expect("typed"));
                         match p.term {
-                            Terminal::AT(id) => Prod::At {
-                                name: name_of(id),
-                                ty: SimpleTypeId(
-                                    w.smap[p.ty.expect("typed").0 as usize]
-                                        .expect("walked"),
-                                ),
-                                next,
-                            },
+                            Terminal::AT(id) => {
+                                Prod::At { name: name_of(id), ty: ty(), next }
+                            }
                             Terminal::AtUri(u) => Prod::AtUri {
                                 uri: entries.uris()[u as usize].into(),
                                 next,
@@ -260,9 +233,7 @@ impl Model {
                             Terminal::AtAny => Prod::AtAny { next },
                             Terminal::SE(_) => Prod::Se {
                                 element: ElementId(
-                                    w.emap
-                                        [p.elem.expect("element").0 as usize]
-                                        .expect("walked"),
+                                    w.elements.get(p.elem.expect("element").0),
                                 ),
                                 next,
                             },
@@ -271,13 +242,7 @@ impl Model {
                                 next,
                             },
                             Terminal::SeAny => Prod::SeAny { next },
-                            Terminal::CH => Prod::Ch {
-                                ty: SimpleTypeId(
-                                    w.smap[p.ty.expect("typed").0 as usize]
-                                        .expect("walked"),
-                                ),
-                                next,
-                            },
+                            Terminal::CH => Prod::Ch { ty: ty(), next },
                             _ => Prod::EE,
                         }
                     })
@@ -288,7 +253,7 @@ impl Model {
                 .casts
                 .iter()
                 .filter(|c| c.0 as usize != old)
-                .map(|c| w.tmap[c.0 as usize].expect("named"))
+                .map(|c| w.types.get(c.0))
                 .collect();
             casts.sort();
             m.types.push(TypeModel {
@@ -298,18 +263,11 @@ impl Model {
                 states,
             });
         }
-        for &old in &w.eorder {
+        for &old in &w.elements.order {
             let e = &s.elements[old];
-            m.elements.push((
-                e.name.clone(),
-                w.tmap[e.ty.0 as usize].expect("walked"),
-                e.nillable,
-            ));
+            m.elements.push((e.name.clone(), w.types.get(e.ty.0), e.nillable));
         }
-        m.globals = globals
-            .iter()
-            .map(|g| w.emap[g.0 as usize].expect("walked"))
-            .collect();
+        m.globals = globals.iter().map(|g| w.elements.get(g.0)).collect();
         Ok(m)
     }
 
@@ -354,63 +312,78 @@ impl Model {
     }
 }
 
+/// Things renumbered in the order they are added.
+struct Numbered {
+    /// The new number of each old one, once added.
+    new: Vec<Option<u32>>,
+    /// The old numbers, in the new order.
+    order: Vec<usize>,
+}
+
+impl Numbered {
+    fn new(n: usize) -> Self {
+        Numbered { new: alloc::vec![None; n], order: Vec::new() }
+    }
+
+    /// Gives `old` the next number; `false` when it has one.
+    fn add(&mut self, old: usize) -> bool {
+        if self.new[old].is_some() {
+            return false;
+        }
+        self.new[old] = Some(self.order.len() as u32);
+        self.order.push(old);
+        true
+    }
+
+    /// The new number of `old`, which has been added.
+    fn get(&self, old: u32) -> u32 {
+        self.new[old as usize].expect("added")
+    }
+}
+
 /// States in breadth-first order from state 0, following productions in
 /// order.
-fn state_order(states: &[Vec<crate::grammar::informed::IProd>]) -> Vec<usize> {
-    let mut order = alloc::vec![0usize];
-    let mut seen = alloc::vec![false; states.len()];
-    seen[0] = true;
+fn state_order(states: &[Vec<IProd>]) -> Numbered {
+    let mut out = Numbered::new(states.len());
+    out.add(0);
     let mut i = 0;
-    while i < order.len() {
-        for p in &states[order[i]] {
-            let next = p.next as usize;
-            if p.term != Terminal::EE
-                && !core::mem::replace(&mut seen[next], true)
-            {
-                order.push(next);
+    while i < out.order.len() {
+        for p in &states[out.order[i]] {
+            if p.term != Terminal::EE {
+                out.add(p.next as usize);
             }
         }
         i += 1;
     }
-    order
+    out
 }
 
 /// The canonical walk: first-reach numbers of types, elements and
 /// simple types.
-#[derive(Default)]
 struct Walk {
-    tmap: Vec<Option<u32>>,
-    torder: Vec<usize>,
+    types: Numbered,
+    elements: Numbered,
+    simple: Numbered,
     walked: Vec<bool>,
-    emap: Vec<Option<u32>>,
-    eorder: Vec<usize>,
-    smap: Vec<Option<u32>>,
-    sorder: Vec<usize>,
 }
 
 impl Walk {
-    fn element(&mut self, s: &crate::grammar::informed::Schema, e: usize) {
-        if self.emap[e].is_some() {
-            return;
+    fn element(&mut self, s: &Schema, e: usize) {
+        if self.elements.add(e) {
+            self.ty(s, s.elements[e].ty.0 as usize);
         }
-        self.emap[e] = Some(self.eorder.len() as u32);
-        self.eorder.push(e);
-        self.ty(s, s.elements[e].ty.0 as usize);
     }
 
-    fn ty(&mut self, s: &crate::grammar::informed::Schema, t: usize) {
+    fn ty(&mut self, s: &Schema, t: usize) {
         if core::mem::replace(&mut self.walked[t], true) {
             return;
         }
-        if self.tmap[t].is_none() {
-            self.tmap[t] = Some(self.torder.len() as u32);
-            self.torder.push(t);
-        }
+        self.types.add(t);
         let td = &s.types[t];
-        for st in state_order(&td.states) {
+        for st in state_order(&td.states).order {
             for p in &td.states[st] {
                 if let Some(ty) = p.ty {
-                    self.simple(s, ty.0 as usize);
+                    self.simple(s, ty);
                 }
                 if let Some(e) = p.elem {
                     self.element(s, e.0 as usize);
@@ -419,19 +392,21 @@ impl Walk {
         }
     }
 
-    fn simple(&mut self, s: &crate::grammar::informed::Schema, t: usize) {
-        if self.smap[t].is_some() {
+    fn simple(&mut self, s: &Schema, t: SimpleTypeId) {
+        if !self.simple.add(t.0 as usize) {
             return;
         }
-        self.smap[t] = Some(self.sorder.len() as u32);
-        self.sorder.push(t);
-        match &s.simple[t] {
-            Representation::List(i) => self.simple(s, i.0 as usize),
-            Representation::Enumeration { base, .. } => {
-                self.simple(s, base.0 as usize)
+        match s.rep(t) {
+            Representation::List(dep)
+            | Representation::Enumeration { base: dep, .. } => {
+                self.simple(s, *dep)
             }
             _ => {}
         }
+    }
+
+    fn simple_id(&self, t: SimpleTypeId) -> SimpleTypeId {
+        SimpleTypeId(self.simple.get(t.0))
     }
 }
 
@@ -689,35 +664,6 @@ fn descendants(base: &[Option<u32>]) -> Result<Vec<Vec<u32>>> {
     Ok(out)
 }
 
-/// `p` with its next state replaced.
-fn with_next(p: &Prod, n: u32) -> Prod {
-    let mut p = p.clone();
-    match &mut p {
-        Prod::At { next, .. }
-        | Prod::AtUri { next, .. }
-        | Prod::AtAny { next }
-        | Prod::Se { next, .. }
-        | Prod::SeUri { next, .. }
-        | Prod::SeAny { next }
-        | Prod::Ch { next, .. } => *next = n,
-        Prod::EE => {}
-    }
-    p
-}
-
-fn next_of(p: &Prod) -> Option<u32> {
-    match p {
-        Prod::At { next, .. }
-        | Prod::AtUri { next, .. }
-        | Prod::AtAny { next }
-        | Prod::Se { next, .. }
-        | Prod::SeUri { next, .. }
-        | Prod::SeAny { next }
-        | Prod::Ch { next, .. } => Some(*next),
-        Prod::EE => None,
-    }
-}
-
 fn is_at(p: &Prod) -> bool {
     matches!(p, Prod::At { .. } | Prod::AtUri { .. } | Prod::AtAny { .. })
 }
@@ -735,6 +681,13 @@ struct Shape {
     content: Vec<Vec<Prod>>,
 }
 
+impl Shape {
+    /// Every state as content.
+    fn explicit(states: &[Vec<Prod>]) -> Shape {
+        Shape { attrs: Vec::new(), wild: Vec::new(), content: states.to_vec() }
+    }
+}
+
 /// The states of a shape, numbered breadth-first from state 0 (the
 /// schema's rules for attribute states).
 fn expand(s: &Shape) -> Result<Vec<Vec<Prod>>> {
@@ -749,7 +702,7 @@ fn expand(s: &Shape) -> Result<Vec<Vec<Prod>>> {
         return Err(schema_err("a type with no content state"));
     }
     for p in s.content.iter().flatten() {
-        if next_of(p).is_some_and(|n| n as usize >= s.content.len()) {
+        if p.next().is_some_and(|n| n as usize >= s.content.len()) {
             return Err(schema_err(
                 "a production to a state that does not exist",
             ));
@@ -759,7 +712,7 @@ fn expand(s: &Shape) -> Result<Vec<Vec<Prod>>> {
         let content = |j: usize| {
             s.content[j]
                 .iter()
-                .map(|p| (p.clone(), next_of(p).map(|t| Node::C(t as usize))))
+                .map(|p| (p.clone(), p.next().map(|t| Node::C(t as usize))))
         };
         match n {
             Node::C(j) => content(j).collect(),
@@ -817,7 +770,7 @@ fn expand(s: &Shape) -> Result<Vec<Vec<Prod>>> {
             prods(n)
                 .into_iter()
                 .map(|(p, to)| match to {
-                    Some(to) => with_next(&p, num(to)),
+                    Some(to) => p.map_next(|_| num(to)),
                     None => p,
                 })
                 .collect()
@@ -828,11 +781,6 @@ fn expand(s: &Shape) -> Result<Vec<Vec<Prod>>> {
 /// The shape of a type grammar: attribute uses and content when the
 /// states follow the schema's rules, otherwise every state as content.
 fn shape(states: &[Vec<Prod>]) -> Shape {
-    let explicit = Shape {
-        attrs: Vec::new(),
-        wild: Vec::new(),
-        content: states.to_vec(),
-    };
     let mut attrs: Vec<(OwnedName, SimpleTypeId, bool)> = Vec::new();
     while attrs.len() < states.len() {
         match states[attrs.len()].first() {
@@ -855,7 +803,7 @@ fn shape(states: &[Vec<Prod>]) -> Shape {
     let k = attrs.len();
     let nattr = k + usize::from(!wild.is_empty());
     if k >= states.len() {
-        return explicit;
+        return Shape::explicit(states);
     }
     // A state that does not offer the content start ends at a required
     // use.
@@ -863,7 +811,7 @@ fn shape(states: &[Vec<Prod>]) -> Shape {
         let ats = st.iter().filter(|p| matches!(p, Prod::At { .. })).count();
         let last = i + ats - 1;
         if last >= k {
-            return explicit;
+            return Shape::explicit(states);
         }
         if last + 1 < k || st.iter().all(is_at) {
             attrs[last].2 = true;
@@ -885,11 +833,12 @@ fn shape(states: &[Vec<Prod>]) -> Shape {
     let mut order: Vec<Vec<Prod>> = alloc::vec![c0];
     let mut i = 0;
     while i < order.len() {
-        let targets: Vec<u32> = order[i].iter().filter_map(next_of).collect();
+        let targets: Vec<u32> =
+            order[i].iter().filter_map(Prod::next).collect();
         for t in targets {
             let t = t as usize;
             if t < nattr || t >= states.len() {
-                return explicit;
+                return Shape::explicit(states);
             }
             if ids[t].is_none() {
                 ids[t] = Some(order.len() as u32);
@@ -899,25 +848,20 @@ fn shape(states: &[Vec<Prod>]) -> Shape {
         i += 1;
     }
     if (nattr..states.len()).any(|i| ids[i].is_none()) {
-        return explicit;
+        return Shape::explicit(states);
     }
     let content = order
         .iter()
         .map(|st| {
             st.iter()
-                .map(|p| match next_of(p) {
-                    Some(t) => {
-                        with_next(p, ids[t as usize].expect("numbered"))
-                    }
-                    None => p.clone(),
-                })
+                .map(|p| p.map_next(|t| ids[t as usize].expect("numbered")))
                 .collect()
         })
         .collect();
     let s = Shape { attrs, wild, content };
     match expand(&s) {
         Ok(back) if back == states => s,
-        _ => explicit,
+        _ => Shape::explicit(states),
     }
 }
 
@@ -992,11 +936,7 @@ impl Doc {
         for (i, s) in shapes.iter_mut().enumerate() {
             let ns = numbers(&p, s)?;
             if ns.windows(2).any(|w| w[0] >= w[1]) {
-                *s = Shape {
-                    attrs: Vec::new(),
-                    wild: Vec::new(),
-                    content: m.types[t0 + i].states.clone(),
-                };
+                *s = Shape::explicit(&m.types[t0 + i].states);
             }
         }
         d.pool = pool(&shapes)?;
@@ -1159,6 +1099,7 @@ impl Doc {
         };
         m.simple.extend(self.simple.iter().cloned());
         let shared = self.shared.as_deref().unwrap_or(&[]);
+        // Productions so far, against `MAX_PRODUCTIONS`.
         let mut total = 0usize;
         for t in &self.types {
             let mut uses: Vec<u32> = match &t.attrs {
@@ -1202,85 +1143,11 @@ impl Doc {
                 .collect::<Result<_>>()?;
             let content = match &t.content {
                 DContent::Empty => alloc::vec![alloc::vec![Prod::EE]],
-                DContent::Scalar(ty) => alloc::vec![
-                    alloc::vec![Prod::Ch { ty: SimpleTypeId(*ty), next: 1 }],
-                    alloc::vec![Prod::EE],
-                ],
-                DContent::States(ss) => {
-                    let mut out = Vec::with_capacity(ss.len());
-                    for (si, st) in ss.iter().enumerate() {
-                        let nx = |n: Option<u32>| n.unwrap_or(si as u32);
-                        let mut ps = Vec::new();
-                        for p in st {
-                            match p {
-                                DProd::SeSet { set, next } => {
-                                    let set = self
-                                        .sets
-                                        .get(*set as usize)
-                                        .ok_or_else(|| schema_err("an element set that does not exist"))?;
-                                    total += set.len();
-                                    if total > MAX_PRODUCTIONS {
-                                        return Err(Error::new(
-                                            ErrorKind::Limit,
-                                            "an .exig with too many productions",
-                                        ));
-                                    }
-                                    ps.extend(set.iter().map(|&e| Prod::Se {
-                                        element: ElementId(e),
-                                        next: nx(*next),
-                                    }));
-                                }
-                                DProd::Se { element, next } => {
-                                    ps.push(Prod::Se {
-                                        element: ElementId(*element),
-                                        next: nx(*next),
-                                    })
-                                }
-                                DProd::SeUri { uri, next } => {
-                                    ps.push(Prod::SeUri {
-                                        uri: names.uri_str(*uri)?.into(),
-                                        next: nx(*next),
-                                    })
-                                }
-                                DProd::SeAny { next } => {
-                                    ps.push(Prod::SeAny { next: nx(*next) })
-                                }
-                                DProd::EE => ps.push(Prod::EE),
-                                DProd::Ch { ty, next } => ps.push(Prod::Ch {
-                                    ty: SimpleTypeId(*ty),
-                                    next: nx(*next),
-                                }),
-                                DProd::At { uri, local, ty, next } => {
-                                    ps.push(Prod::At {
-                                        name: names.get(*uri, *local)?,
-                                        ty: SimpleTypeId(*ty),
-                                        next: nx(*next),
-                                    })
-                                }
-                                DProd::AtUri { uri, next } => {
-                                    ps.push(Prod::AtUri {
-                                        uri: names.uri_str(*uri)?.into(),
-                                        next: nx(*next),
-                                    })
-                                }
-                                DProd::AtAny { next } => {
-                                    ps.push(Prod::AtAny { next: nx(*next) })
-                                }
-                            }
-                        }
-                        out.push(ps);
-                    }
-                    out
-                }
+                DContent::Scalar(ty) => simple_states(SimpleTypeId(*ty)),
+                DContent::States(ss) => self.states(ss, &names, &mut total)?,
             };
             let states = expand(&Shape { attrs, wild, content })?;
-            total += states.iter().map(Vec::len).sum::<usize>();
-            if total > MAX_PRODUCTIONS {
-                return Err(Error::new(
-                    ErrorKind::Limit,
-                    "an .exig with too many productions",
-                ));
-            }
+            count(&mut total, states.iter().map(Vec::len).sum())?;
             m.types.push(TypeModel {
                 name: t.name.map(|(u, l)| names.get(u, l)).transpose()?,
                 castable: t.castable,
@@ -1307,16 +1174,87 @@ impl Doc {
         };
         Ok(m)
     }
+
+    /// Content states from their written form: the reverse of
+    /// [`content`](Self::content).
+    fn states(
+        &self,
+        states: &[Vec<DProd>],
+        names: &Names,
+        total: &mut usize,
+    ) -> Result<Vec<Vec<Prod>>> {
+        let mut out = Vec::with_capacity(states.len());
+        for (si, st) in states.iter().enumerate() {
+            let nx = |n: Option<u32>| n.unwrap_or(si as u32);
+            let mut ps = Vec::new();
+            for p in st {
+                match p {
+                    DProd::SeSet { set, next } => {
+                        let set =
+                            self.sets.get(*set as usize).ok_or_else(|| {
+                                schema_err(
+                                    "an element set that does not exist",
+                                )
+                            })?;
+                        count(total, set.len())?;
+                        ps.extend(set.iter().map(|&e| Prod::Se {
+                            element: ElementId(e),
+                            next: nx(*next),
+                        }));
+                    }
+                    DProd::Se { element, next } => ps.push(Prod::Se {
+                        element: ElementId(*element),
+                        next: nx(*next),
+                    }),
+                    DProd::SeUri { uri, next } => ps.push(Prod::SeUri {
+                        uri: names.uri_str(*uri)?.into(),
+                        next: nx(*next),
+                    }),
+                    DProd::SeAny { next } => {
+                        ps.push(Prod::SeAny { next: nx(*next) })
+                    }
+                    DProd::EE => ps.push(Prod::EE),
+                    DProd::Ch { ty, next } => ps.push(Prod::Ch {
+                        ty: SimpleTypeId(*ty),
+                        next: nx(*next),
+                    }),
+                    DProd::At { uri, local, ty, next } => ps.push(Prod::At {
+                        name: names.get(*uri, *local)?,
+                        ty: SimpleTypeId(*ty),
+                        next: nx(*next),
+                    }),
+                    DProd::AtUri { uri, next } => ps.push(Prod::AtUri {
+                        uri: names.uri_str(*uri)?.into(),
+                        next: nx(*next),
+                    }),
+                    DProd::AtAny { next } => {
+                        ps.push(Prod::AtAny { next: nx(*next) })
+                    }
+                }
+            }
+            out.push(ps);
+        }
+        Ok(out)
+    }
+}
+
+/// Adds `n` productions to `total`, or fails with `ErrorKind::Limit`.
+fn count(total: &mut usize, n: usize) -> Result<()> {
+    *total += n;
+    if *total > MAX_PRODUCTIONS {
+        return Err(Error::new(
+            ErrorKind::Limit,
+            "an .exig with too many productions",
+        ));
+    }
+    Ok(())
 }
 
 /// Every element declaration, by local name then URI: the order of
 /// global elements.
 fn global_order(elements: &[(OwnedName, u32, bool)]) -> Vec<u32> {
     let mut order: Vec<u32> = (0..elements.len() as u32).collect();
-    order.sort_by(|&a, &b| {
-        let (x, y) = (&elements[a as usize].0, &elements[b as usize].0);
-        (&*x.local, &*x.uri).cmp(&(&*y.local, &*y.uri))
-    });
+    order.sort_by_key(|&e| local_first(&elements[e as usize].0));
     order
 }
 
@@ -1442,11 +1380,16 @@ fn write_doc(g: &GrammarSet, d: &Doc) -> Result<Vec<u8>> {
     let int = |w: &mut W<'_>, name: &str, v: u32| {
         w.attribute(name, OwnedValue::Int(v as i64).as_value())
     };
-    let next = |w: &mut W<'_>, n: Option<u32>| -> Result<()> {
-        match n {
-            Some(n) => int(w, "next", n),
-            None => Ok(()),
+    // An element with only numbers for attributes, without the ones
+    // that are `None`.
+    let ints = |w: &mut W<'_>, local: &str, attrs: &[(&str, Option<u32>)]| {
+        el(w, local)?;
+        for &(name, v) in attrs {
+            if let Some(v) = v {
+                int(w, name, v)?;
+            }
         }
+        w.end_element()
     };
     let leaf = |w: &mut W<'_>, local: &str, v: OwnedValue| -> Result<()> {
         w.start_element((EXIG_NS, local))?;
@@ -1537,21 +1480,12 @@ fn write_doc(g: &GrammarSet, d: &Doc) -> Result<Vec<u8>> {
             w.end_element()?;
         }
         for wc in &t.wild {
-            el(&mut w, "anyAttribute")?;
-            if let Some(u) = wc {
-                int(&mut w, "uri", *u)?;
-            }
-            w.end_element()?;
+            ints(&mut w, "anyAttribute", &[("uri", *wc)])?;
         }
         match &t.content {
-            DContent::Empty => {
-                el(&mut w, "empty")?;
-                w.end_element()?;
-            }
+            DContent::Empty => ints(&mut w, "empty", &[])?,
             DContent::Scalar(ty) => {
-                el(&mut w, "scalar")?;
-                int(&mut w, "type", *ty)?;
-                w.end_element()?;
+                ints(&mut w, "scalar", &[("type", Some(*ty))])?
             }
             DContent::States(ss) => {
                 el(&mut w, "content")?;
@@ -1559,49 +1493,52 @@ fn write_doc(g: &GrammarSet, d: &Doc) -> Result<Vec<u8>> {
                     el(&mut w, "state")?;
                     for p in st {
                         match p {
-                            DProd::Se { element, next: n } => {
-                                el(&mut w, "se")?;
-                                int(&mut w, "element", *element)?;
-                                next(&mut w, *n)?;
+                            DProd::Se { element, next } => ints(
+                                &mut w,
+                                "se",
+                                &[
+                                    ("element", Some(*element)),
+                                    ("next", *next),
+                                ],
+                            )?,
+                            DProd::SeSet { set, next } => ints(
+                                &mut w,
+                                "seSet",
+                                &[("next", *next), ("set", Some(*set))],
+                            )?,
+                            DProd::SeUri { uri, next } => ints(
+                                &mut w,
+                                "seUri",
+                                &[("next", *next), ("uri", Some(*uri))],
+                            )?,
+                            DProd::SeAny { next } => {
+                                ints(&mut w, "seAny", &[("next", *next)])?
                             }
-                            DProd::SeSet { set, next: n } => {
-                                el(&mut w, "seSet")?;
-                                next(&mut w, *n)?;
-                                int(&mut w, "set", *set)?;
-                            }
-                            DProd::SeUri { uri, next: n } => {
-                                el(&mut w, "seUri")?;
-                                next(&mut w, *n)?;
-                                int(&mut w, "uri", *uri)?;
-                            }
-                            DProd::SeAny { next: n } => {
-                                el(&mut w, "seAny")?;
-                                next(&mut w, *n)?;
-                            }
-                            DProd::EE => el(&mut w, "ee")?,
-                            DProd::Ch { ty, next: n } => {
-                                el(&mut w, "ch")?;
-                                next(&mut w, *n)?;
-                                int(&mut w, "type", *ty)?;
-                            }
-                            DProd::At { uri, local, ty, next: n } => {
-                                el(&mut w, "at")?;
-                                int(&mut w, "local", *local)?;
-                                next(&mut w, *n)?;
-                                int(&mut w, "type", *ty)?;
-                                int(&mut w, "uri", *uri)?;
-                            }
-                            DProd::AtUri { uri, next: n } => {
-                                el(&mut w, "atUri")?;
-                                next(&mut w, *n)?;
-                                int(&mut w, "uri", *uri)?;
-                            }
-                            DProd::AtAny { next: n } => {
-                                el(&mut w, "atAny")?;
-                                next(&mut w, *n)?;
+                            DProd::EE => ints(&mut w, "ee", &[])?,
+                            DProd::Ch { ty, next } => ints(
+                                &mut w,
+                                "ch",
+                                &[("next", *next), ("type", Some(*ty))],
+                            )?,
+                            DProd::At { uri, local, ty, next } => ints(
+                                &mut w,
+                                "at",
+                                &[
+                                    ("local", Some(*local)),
+                                    ("next", *next),
+                                    ("type", Some(*ty)),
+                                    ("uri", Some(*uri)),
+                                ],
+                            )?,
+                            DProd::AtUri { uri, next } => ints(
+                                &mut w,
+                                "atUri",
+                                &[("next", *next), ("uri", Some(*uri))],
+                            )?,
+                            DProd::AtAny { next } => {
+                                ints(&mut w, "atAny", &[("next", *next)])?
                             }
                         }
-                        w.end_element()?;
                     }
                     w.end_element()?;
                 }
@@ -1940,17 +1877,6 @@ fn type_of(t: &Node) -> Result<DType> {
             _ => {}
         }
     }
-    if let Some((true, _)) = &d.attrs {
-        // `set` names the one shared set.
-        if t.kid("attributes")
-            .and_then(|a| a.get("set"))
-            .map(uint)
-            .transpose()?
-            != Some(0)
-        {
-            return Err(schema_err("an attribute set that does not exist"));
-        }
-    }
     Ok(d)
 }
 
@@ -2169,19 +2095,17 @@ fn render_prod(
             render_name(x),
             simple(ty.0)
         ),
-        Prod::AtUri { uri, next } => format!(
-            "Prod::AtUri {{ uri: {}.into(), next: {next} }}",
-            format_args!("{uri:?}")
-        ),
+        Prod::AtUri { uri, next } => {
+            format!("Prod::AtUri {{ uri: {uri:?}.into(), next: {next} }}")
+        }
         Prod::AtAny { next } => format!("Prod::AtAny {{ next: {next} }}"),
         Prod::Se { element, next } => format!(
             "Prod::Se {{ element: {}, next: {next} }}",
             element_id(element.0)
         ),
-        Prod::SeUri { uri, next } => format!(
-            "Prod::SeUri {{ uri: {}.into(), next: {next} }}",
-            format_args!("{uri:?}")
-        ),
+        Prod::SeUri { uri, next } => {
+            format!("Prod::SeUri {{ uri: {uri:?}.into(), next: {next} }}")
+        }
         Prod::SeAny { next } => format!("Prod::SeAny {{ next: {next} }}"),
         Prod::EE => "Prod::EE".into(),
         Prod::Ch { ty, next } => {

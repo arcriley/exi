@@ -9,13 +9,16 @@
 // communicating that changes are made under these same conditions.
 //
 //! `include/exi.h` is written by hand. These tests hold it to
-//! `src/capi/mod.rs`: the same functions with the same C types, the
+//! `src/capi/`: the same functions with the same C types, the
 //! same `#define` values, the same struct sizes, alignments and field
 //! offsets, and it compiles as strict C and C++ with `exi_dom.h` in
 //! either order.
 //!
 //! The checks that need a C compiler are skipped without one.
 #![cfg(feature = "capi")]
+
+#[path = "support/capi.rs"]
+mod capi;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -36,7 +39,7 @@ fn header() -> String {
 }
 
 fn rust() -> String {
-    std::fs::read_to_string(root().join("src/capi/mod.rs")).unwrap()
+    capi::module_source(&root().join("src/capi/mod.rs"))
 }
 
 fn tmp(name: &str) -> PathBuf {
@@ -78,7 +81,7 @@ fn cc(cc: &str, std: &str, lang: &str, src: &Path, out: Option<&Path>) {
     );
 }
 
-// ----- reading src/capi/mod.rs -----
+// ----- reading src/capi/ -----
 
 /// `(name, value)` of every `pub const`.
 fn consts(src: &str) -> Vec<(String, String)> {
@@ -232,7 +235,7 @@ fn functions_match() {
     d.sort_unstable();
     assert_eq!(
         d, names,
-        "the functions exi.h declares and the ones src/capi/mod.rs exports"
+        "the functions exi.h declares and the ones the Rust API exports"
     );
     if !have("cc") {
         eprintln!("no cc: types not checked");
@@ -268,7 +271,7 @@ fn defines_match() {
     names.sort_unstable();
     assert_eq!(
         defined, names,
-        "the defines of exi.h and the constants of src/capi/mod.rs"
+        "the defines of exi.h and the constants of src/capi/"
     );
     if !have("cc") {
         eprintln!("no cc: values not checked");
@@ -334,7 +337,7 @@ fn layouts_match() {
         exi_writer_config { size, flags, header, sequence, format, _pad, options, grammars,
             write, write_user, limits, strings }
     };
-    // The list above has every struct of src/capi/mod.rs, field for
+    // The list above has every struct of src/capi/, field for
     // field.
     let mut listed: Vec<(String, Vec<String>)> = layout
         .iter()

@@ -73,7 +73,7 @@ works, how the code is laid out, how to build and test it, the decisions already
 | `src/xsd/` | XSD compiler (feature `xsd`) |
 | `src/html/` | HTML pipeline and the XHTML5 profile (features `html`, `html5ever`, `xhtml5`) |
 | `src/dom/` | Layer 2 document tree (feature `dom`): `mod.rs` types and node creation, `learn.rs` (schemas learned from example trees; with `xml`), `tree.rs`, `attr.rs`, `ns.rs`, `io.rs` (builder, events, `XmlParseOptions`), `parse.rs` (XML text straight into a tree), `arena.rs`, `raw.rs` (C structs) |
-| `src/capi/` | C ABI (feature `capi`); `dom.rs` is the libxml2-style C DOM |
+| `src/capi/` | C ABI (feature `capi`). `mod.rs` defines layouts and re-exports the stream API. `imp/` holds config, event and handle conversions. `dom.rs` and `dom/` expose the libxml2-style C DOM |
 | `src/bin/exi.rs` | The `exi` command-line tool |
 | `include/` | Generated `exi.h` and hand-written `exi_dom.h` and `exi_libxml_compat.h` |
 | `schemas/` | `exig-1.xsd`, `xhtml5-1.xsd`, `xhtml5-1.exig` |
@@ -232,7 +232,7 @@ Findings so far (synthetic XMPP data):
 - Strings are `exi_str { ptr, len }`, UTF-8. Strings libexi returns also end with a NUL
   that `len` does not count.
 - `include/exi.h` is written by hand: declarations, defines and types only, no
-  generator. Change it with `src/capi/mod.rs`. `tests/c_api.rs` checks the function
+  generator. Change it with the matching exports in `src/capi/`. `tests/c_api.rs` checks the function
   types, `#define` values, and struct sizes and offsets against the Rust, and compiles
   it as C11 and C++17 with `exi_dom.h`.
 

@@ -17,6 +17,9 @@
 //! `cargo rustc --crate-type cdylib` into `target/c-api`.
 #![cfg(feature = "capi")]
 
+#[path = "support/capi.rs"]
+mod capi;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -240,7 +243,7 @@ fn c_programs() {
 /// unless it is libexi's own.
 #[test]
 fn headers_declare_every_export() {
-    let src = std::fs::read_to_string(root().join("src/capi/dom.rs")).unwrap();
+    let src = capi::module_source(&root().join("src/capi/dom.rs"));
     let h = std::fs::read_to_string(root().join("include/exi_dom.h")).unwrap();
     let compat = std::fs::read_to_string(root().join("include/exi_libxml_compat.h")).unwrap();
     let own = [
